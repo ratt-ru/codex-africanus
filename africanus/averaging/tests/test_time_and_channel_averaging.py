@@ -202,7 +202,10 @@ def _gen_testing_lookup(time, interval, ant1, ant2, flag_row, time_bin_secs, row
 
 
 def _counts_reference(row_map, chan_map, out_shape, flag_row, flag, counts=None):
-    """Brute-force sum of counts (default one) over unflagged samples in each bin"""
+    """
+    Brute-force sum of counts (default one) over the samples averaged into each
+    bin: the unflagged ones, or all of them if the bin is completely flagged
+    """
     shape = (row_map.shape[0], chan_map.shape[0], out_shape[2])
     unflagged = np.ones(shape, dtype=np.bool_)
 
@@ -215,10 +218,14 @@ def _counts_reference(row_map, chan_map, out_shape, flag_row, flag, counts=None)
     if counts is None:
         counts = np.ones(shape, dtype=np.uint32)
 
-    reference = np.zeros(out_shape, dtype=counts.dtype)
     index = (row_map[:, None, None], chan_map[None, :, None], np.arange(shape[2]))
-    np.add.at(reference, index, np.where(unflagged, counts, 0))
-    return reference
+    unflagged_counts = np.zeros(out_shape, dtype=counts.dtype)
+    np.add.at(unflagged_counts, index, np.where(unflagged, counts, 0))
+    all_counts = np.zeros(out_shape, dtype=counts.dtype)
+    np.add.at(all_counts, index, counts)
+    unflagged_bins = np.zeros(out_shape, dtype=np.int64)
+    np.add.at(unflagged_bins, index, unflagged)
+    return np.where(unflagged_bins > 0, unflagged_counts, all_counts)
 
 
 def _calc_sigma(sigma, weight, idx):
@@ -607,10 +614,9 @@ def test_averager_input_counts(
     assert avg.counts.dtype == input_counts.dtype
     assert_array_equal(avg.counts, expected_counts)
 
-    # Completely flagged output bins have zero counts
+    # Completely flagged output bins count all their input samples
     assert avg.flag.any()
-    assert np.all(avg.counts[avg.flag] == 0)
-    assert np.all(avg.counts[~avg.flag] > 0)
+    assert np.all(avg.counts > 0)
 
     # Input counts must match the other (row, chan, corr) inputs
     for bad_shape, dim in [

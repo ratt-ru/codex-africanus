@@ -539,6 +539,11 @@ def nb_row_chan_average(
         else:
             unflagged_input_counts = None
 
+        if have_input_counts and have_flags:
+            flagged_input_counts = np.zeros(out_shape, dtype=input_counts.dtype)
+        else:
+            flagged_input_counts = None
+
         counts = np.zeros(out_shape, dtype=np.uint32)
 
         # Determine output bin counts both unflagged and flagged
@@ -550,6 +555,9 @@ def nb_row_chan_average(
 
                     if have_flags and flagged:
                         flag_counts[ro, fo, co] += 1
+
+                        if have_input_counts:
+                            flagged_input_counts[ro, fo, co] += input_counts[ri, fi, co]
                     else:
                         counts[ro, fo, co] += 1
 
@@ -704,13 +712,20 @@ def nb_row_chan_average(
         # Counts
         # -------
 
-        # Sum of input counts over the unflagged samples in each output bin,
-        # or their number if no input counts are given.
-        # Completely flagged output bins therefore have zero counts.
+        # The number of input samples averaged into each output bin, or the
+        # sum of their input counts. As for the other outputs, these are the
+        # unflagged samples, or all samples if the bin is completely flagged.
         if not have_row_chan_corr_inputs:
             output_counts = None
         elif have_input_counts:
-            output_counts = unflagged_input_counts
+            if have_flags:
+                output_counts = np.where(
+                    counts > 0, unflagged_input_counts, flagged_input_counts
+                )
+            else:
+                output_counts = unflagged_input_counts
+        elif have_flags:
+            output_counts = np.where(counts > 0, counts, flag_counts)
         else:
             output_counts = counts
 
@@ -1104,12 +1119,12 @@ namedtuple
     A namedtuple whose entries correspond to the input arrays.
     Output arrays will be ``None`` if the inputs were ``None``.
     The additional ``counts`` entry, of shape :code:`(row, chan, corr)`,
-    holds the sum of the input ``counts`` over the unflagged
-    input samples contributing to each output sample.
+    holds the sum of the input ``counts`` over the input
+    samples averaged into each output sample.
+    As for the other outputs, these are the unflagged input samples,
+    or all of them if the output sample is completely flagged.
     If ``counts`` is not supplied, it holds the number of these
-    samples as :code:`np.uint32`. It is zero for completely flagged
-    output samples, although these are still averaged from all
-    of their input samples, and ``None`` if no
+    samples as :code:`np.uint32`, and it is ``None`` if no
     :code:`(row, chan, corr)` input is supplied.
 """
 )

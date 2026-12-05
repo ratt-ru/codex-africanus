@@ -239,9 +239,11 @@ def test_bda_avg_in_parts(bda_test_map, inv_bda_test_map, flags):
     assert_array_almost_equal(row_chan_avg.weight_spectrum, out_ws)
     assert_array_almost_equal(row_chan_avg.sigma_spectrum, out_ss)
 
-    # counts holds the number of unflagged input samples,
-    # which is zero in completely flagged output samples
-    out_counts = np.stack([(flag[r, c, :] == 0).sum(axis=0) for r, c in effective_map])
+    # counts holds the number of input samples averaged into each output
+    # sample, like weight_spectrum: all of them in completely flagged ones
+    out_counts = np.stack(
+        [np.ones_like(flag[r, c, :]).sum(axis=0) for r, c in effective_map]
+    )
     assert row_chan_avg.counts.dtype == np.uint32
     assert_array_equal(row_chan_avg.counts, out_counts)
 
@@ -250,12 +252,7 @@ def test_bda_avg_in_parts(bda_test_map, inv_bda_test_map, flags):
     row_chan_avg = row_chan_average(
         meta, flag_row=flag_row, flag=flag, counts=input_counts
     )
-    out_counts = np.stack(
-        [
-            (input_counts[r, c, :] * (flag[r, c, :] == 0)).sum(axis=0)
-            for r, c in effective_map
-        ]
-    )
+    out_counts = np.stack([input_counts[r, c, :].sum(axis=0) for r, c in effective_map])
     assert row_chan_avg.counts.dtype == input_counts.dtype
     assert_array_equal(row_chan_avg.counts, out_counts)
 
@@ -357,6 +354,7 @@ def test_dask_bda_avg(vis_format):
             "time_centroid",
             "exposure",
             "visibilities",
+            "flag",
             "counts",
         )
     }
@@ -441,24 +439,27 @@ def test_dask_bda_avg(vis_format):
     result3 = dask.persist(avg3.counts, scheduler="single-threaded")[0]
     dsk4 = dict(result["counts"].__dask_graph__())
     dsk5 = dict(result3.__dask_graph__())
+    dsk6 = dict(result["flag"].__dask_graph__())
     unflagged = 0
 
     # For each task, compare counts with and without input counts
     for k, v in dsk4.items():
         v5 = dsk5[(result3.name,) + k[1:]]
+        v6 = dsk6[(result["flag"].name,) + k[1:]]
 
         if vis_format == "ragged":
-            pairs = [(v[rk], v5[rk]) for rk in v]
+            triples = [(v[rk], v5[rk], v6[rk]) for rk in v]
         elif vis_format == "flat":
-            pairs = [(v, v5)]
+            triples = [(v, v5, v6)]
         else:
             raise ValueError(f"Invalid vis_format: {vis_format}")
 
-        for counts, scaled_counts in pairs:
+        for counts, scaled_counts, out_flag in triples:
             assert counts.dtype == np.uint32
             assert scaled_counts.dtype == input_counts.dtype
             assert_array_equal(scaled_counts, 3 * counts)
-            unflagged += counts.sum()
+            # Completely flagged output samples count all their inputs
+            unflagged += counts[out_flag == 0].sum()
 
     assert unflagged == (flag == 0).sum()
 
@@ -572,6 +573,8 @@ def test_time_and_channel_bda_counts_chaining():
         uvw=tc_avg.uvw,
         chan_width=tc_avg.chan_width,
         chan_freq=tc_avg.chan_freq,
+        flag_row=tc_avg.flag_row,
+        flag=tc_avg.flag,
         counts=tc_avg.counts,
     )
 
@@ -579,14 +582,20 @@ def test_time_and_channel_bda_counts_chaining():
     assert avg.counts.shape[0] < tc_avg.counts.shape[0] * tc_avg.counts.shape[1]
     assert avg.counts.max() > tc_avg.counts.max()
 
-    # Compose the raw => time_and_channel => bda mappings
-    # and directly count the unflagged raw samples in each bda bin
+    # Compose the raw => time_and_channel => bda mappings and directly count
+    # the raw samples averaged into each bda bin: the unflagged ones,
+    # or all of them if the bin is completely flagged
     tc_row_map = row_mapper(time, interval, ant1, ant2, flag_row, time_bin_secs).map
     tc_chan_map, _ = channel_mapper(nchan, chan_bin_size)
     raw_to_bda = avg.map[tc_row_map[:, None], tc_chan_map[None, :]]
-    out_counts = np.zeros(avg.counts.shape, dtype=np.uint32)
-    np.add.at(out_counts, (raw_to_bda[:, :, None], np.arange(ncorr)), flag == 0)
+    index = (raw_to_bda[:, :, None], np.arange(ncorr))
+    unflagged_counts = np.zeros(avg.counts.shape, dtype=np.uint32)
+    np.add.at(unflagged_counts, index, flag == 0)
+    all_counts = np.zeros(avg.counts.shape, dtype=np.uint32)
+    np.add.at(all_counts, index, 1)
+    out_counts = np.where(unflagged_counts > 0, unflagged_counts, all_counts)
 
     assert avg.counts.dtype == np.uint32
     assert_array_equal(avg.counts, out_counts)
-    assert avg.counts.sum() == (flag == 0).sum()
+    assert_array_equal(avg.flag != 0, unflagged_counts == 0)
+    assert avg.counts[avg.flag == 0].sum() == (flag == 0).sum()
