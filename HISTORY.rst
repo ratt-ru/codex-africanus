@@ -6,7 +6,7 @@ X.Y.Z (YYYY-MM-DD)
 ------------------
 * Return the number of unflagged input samples in each output sample
   as ``counts`` from ``time_and_channel`` and ``bda`` averaging,
-  and accept input ``counts`` to chain averaging operations (:issue:`364`)
+  and accept input ``counts`` to chain averaging operations (:pr:`367`)
 
 0.4.5 (2026-10-09)
 ------------------
