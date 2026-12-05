@@ -201,6 +201,26 @@ def _gen_testing_lookup(time, interval, ant1, ant2, flag_row, time_bin_secs, row
     return sorted(time_bl_row_map, key=lambda tup: tup[0])
 
 
+def _counts_reference(row_map, chan_map, out_shape, flag_row, flag, counts=None):
+    """Brute-force sum of counts (default one) over unflagged samples in each bin"""
+    shape = (row_map.shape[0], chan_map.shape[0], out_shape[2])
+    unflagged = np.ones(shape, dtype=np.bool_)
+
+    if flag_row is not None:
+        unflagged &= flag_row[:, None, None] == 0
+
+    if flag is not None:
+        unflagged &= flag == 0
+
+    if counts is None:
+        counts = np.ones(shape, dtype=np.uint32)
+
+    reference = np.zeros(out_shape, dtype=counts.dtype)
+    index = (row_map[:, None, None], chan_map[None, :, None], np.arange(shape[2]))
+    np.add.at(reference, index, np.where(unflagged, counts, 0))
+    return reference
+
+
 def _calc_sigma(sigma, weight, idx):
     sigma = sigma[idx]
     weight = weight[idx]
@@ -322,6 +342,12 @@ def test_averager(
     assert avg.flag.shape == chan_avg_shape
     assert avg.weight_spectrum.shape == chan_avg_shape
     assert avg.sigma_spectrum.shape == chan_avg_shape
+    assert avg.counts.shape == chan_avg_shape
+    assert avg.counts.dtype == np.uint32
+    assert_array_equal(
+        avg.counts,
+        _counts_reference(row_meta.map, chan_map, chan_avg_shape, flag_row, flag),
+    )
 
     # https://github.com/numba/numba/issues/5929
     one = np.array(1, dtype=chan_map.dtype)
@@ -474,6 +500,7 @@ def test_dask_averager(
         avg_resolution,
         avg_vis,
         avg_flag,
+        avg_counts,
     ) = da.compute(
         avg.time_centroid,
         avg.exposure,
@@ -483,6 +510,7 @@ def test_dask_averager(
         avg.resolution,
         avg.visibilities,
         avg.flag,
+        avg.counts,
     )
 
     # Should match
@@ -491,6 +519,7 @@ def test_dask_averager(
     assert_array_equal(np_avg.flag_row, avg_flag_row)
     assert_array_equal(np_avg.visibilities, avg_vis)
     assert_array_equal(np_avg.flag, avg_flag)
+    assert_array_equal(np_avg.counts, avg_counts)
     assert_array_equal(np_avg.chan_freq, avg_chan_freq)
     assert_array_equal(np_avg.chan_width, avg_chan_width)
     assert_array_equal(np_avg.resolution, avg_resolution)
@@ -543,3 +572,125 @@ def test_dask_averager(
 
     assert_array_equal(avg.visibilities, avg2.visibilities[0])
     assert_array_equal(avg.visibilities, avg2.visibilities[1])
+
+
+@pytest.mark.parametrize("time_bin_secs", [1, 3])
+@pytest.mark.parametrize("chan_bin_size", [1, 3])
+def test_averager_input_counts(
+    time, ant1, ant2, interval, flag, time_bin_secs, chan_bin_size
+):
+    rs = np.random.RandomState(42)
+    shape = (time.shape[0], nchan, ncorr)
+    # Per-sample flags, with completely flagged rows
+    flag = flag(*shape)
+    flag[[0, 1]] = 1
+    input_counts = rs.randint(1, 10, shape)
+
+    avg = time_and_channel(
+        time,
+        interval,
+        ant1,
+        ant2,
+        flag=flag,
+        time_bin_secs=time_bin_secs,
+        chan_bin_size=chan_bin_size,
+        counts=input_counts,
+    )
+
+    # Input counts of unflagged samples are summed in their dtype
+    flag_row = flag.all(axis=(1, 2)).astype(np.uint8)
+    row_meta = row_mapper(time, interval, ant1, ant2, flag_row, time_bin_secs)
+    chan_map, _ = channel_mapper(nchan, chan_bin_size)
+    expected_counts = _counts_reference(
+        row_meta.map, chan_map, avg.counts.shape, None, flag, input_counts
+    )
+    assert avg.counts.dtype == input_counts.dtype
+    assert_array_equal(avg.counts, expected_counts)
+
+    # Completely flagged output bins have zero counts
+    assert avg.flag.any()
+    assert np.all(avg.counts[avg.flag] == 0)
+    assert np.all(avg.counts[~avg.flag] > 0)
+
+    # Input counts must match the other (row, chan, corr) inputs
+    for bad_shape, dim in [
+        ((shape[0], nchan - 1, ncorr), "Channel"),
+        ((shape[0], nchan, ncorr - 1), "Correlation"),
+    ]:
+        with pytest.raises(ValueError, match=f"Inconsistent {dim} Dimension"):
+            time_and_channel(
+                time,
+                interval,
+                ant1,
+                ant2,
+                flag=flag,
+                time_bin_secs=time_bin_secs,
+                chan_bin_size=chan_bin_size,
+                counts=np.ones(bad_shape, dtype=input_counts.dtype),
+            )
+
+
+def test_dask_averager_input_counts(
+    time,
+    ant1,
+    ant2,
+    uvw,
+    interval,
+    weight,
+    sigma,
+    frequency,
+    chan_width,
+    vis,
+    flag,
+    weight_spectrum,
+    sigma_spectrum,
+):
+    da = pytest.importorskip("dask.array")
+
+    from africanus.averaging.dask import time_and_channel as dask_avg
+
+    # Arguments match test_dask_averager, apart from counts
+    rows, chans, corrs = time.shape[0], nchan, ncorr
+    time_bin_secs = 3
+    chan_bin_size = 3
+
+    vis = vis(rows, chans, corrs)
+    flag = flag(rows, chans, corrs)
+    flag_row = np.zeros(rows, dtype=np.uint8)
+    flag_row[[0, 1]] = 1
+    flag[flag_row.astype(np.bool_), :, :] = 1
+    flag[~flag_row.astype(np.bool_), :, :] = 0
+    input_counts = np.random.RandomState(42).randint(1, 10, (rows, chans, corrs))
+
+    def from_array(a):
+        return da.from_array(a, chunks=a.shape)
+
+    avg = dask_avg(
+        from_array(time),
+        from_array(interval),
+        from_array(ant1),
+        from_array(ant2),
+        flag_row=from_array(flag_row),
+        chan_freq=from_array(frequency),
+        chan_width=from_array(chan_width),
+        effective_bw=from_array(chan_width),
+        resolution=from_array(chan_width),
+        weight=from_array(weight),
+        sigma=from_array(sigma),
+        visibilities=from_array(vis),
+        flag=from_array(flag),
+        weight_spectrum=from_array(weight_spectrum),
+        sigma_spectrum=from_array(sigma_spectrum),
+        time_bin_secs=time_bin_secs,
+        chan_bin_size=chan_bin_size,
+        counts=from_array(input_counts),
+    )
+
+    counts = avg.counts.compute()
+    row_meta = row_mapper(time, interval, ant1, ant2, flag_row, time_bin_secs)
+    chan_map, _ = channel_mapper(chans, chan_bin_size)
+    expected_counts = _counts_reference(
+        row_meta.map, chan_map, counts.shape, flag_row, flag, input_counts
+    )
+    assert counts.dtype == input_counts.dtype
+    assert_array_equal(counts, expected_counts)
