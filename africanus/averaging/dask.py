@@ -238,8 +238,9 @@ def tc_row_chan_average(
     counts=None,
 ):
     """Average (row,chan,corr)-based dask arrays"""
+    row_chan_corr_inputs = (visibilities, flag, weight_spectrum, sigma_spectrum, counts)
 
-    if chan_meta is None:
+    if chan_meta is None or all(a is None for a in row_chan_corr_inputs):
         return TcRowChanAverageOutput(None, None, None, None, None)
 
     # We don't know how many rows are in each row chunk,
@@ -722,7 +723,7 @@ def _bda_getitem_row_chan(avg, idx, dtype, format, avg_meta, nchan):
         )
 
         chunks = avg.chunks
-        meta = np.empty((0, 0), dtype=object)
+        meta = np.empty((0, 0), dtype=dtype)
     elif format == "ragged":
         dims = ("row", "chan", "corr")
         new_axes = {"chan": nchan}
@@ -919,7 +920,8 @@ def bda_row_chan_average(
 
     # counts are output if any (row, chan, corr) array is input,
     # which is the case here
-    output_counts = _bda_getitem_row_chan(avg, 4, None, format, avg_meta, nchan)
+    counts_dtype = np.uint32 if counts is None else counts.dtype
+    output_counts = _bda_getitem_row_chan(avg, 4, counts_dtype, format, avg_meta, nchan)
 
     # If we received an array of tuples of visibilities
     # convert them into a tuple of visibility arrays
@@ -978,6 +980,14 @@ def bda(
 
     if not len(chan_width.chunks[0]) == 1:
         raise ValueError("Chunking in channel is not " "currently supported.")
+
+    vis_arrays = (
+        visibilities if isinstance(visibilities, (tuple, list)) else (visibilities,)
+    )
+
+    for a in (*vis_arrays, flag, weight_spectrum, sigma_spectrum, counts):
+        if a is not None and len(a.chunks[1]) != 1:
+            raise ValueError("Chunking in channel is not currently supported.")
 
     if max_uvw_dist is None:
         max_uvw_dist = da.sqrt((uvw**2).sum(axis=1)).max()
