@@ -10,6 +10,9 @@ X.Y.Z (YYYY-MM-DD)
 * Fix the dask ``bda`` ``ragged`` format when ``weight_spectrum`` or
   ``sigma_spectrum`` is the only (row, chan, corr) input (:pr:`368`)
 * Fix dask ``time_and_channel`` averaging with only row inputs (:pr:`368`)
+* Return no ``counts`` from dask ``time_and_channel`` with only channel inputs,
+  give flat dask ``bda`` outputs their dtype, and refuse dask ``bda``
+  (row, chan, corr) inputs chunked in channel (:pr:`370`)
 
 0.4.5 (2026-10-09)
 ------------------
