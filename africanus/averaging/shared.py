@@ -226,6 +226,7 @@ def chan_corrs(
     chan_width,
     effective_bw,
     resolution,
+    counts,
 ):
     """
     Infer channel and correlation size from input dimensions
@@ -245,6 +246,7 @@ def chan_corrs(
     chan_width_shape = shape_or_invalid_shape(chan_width, 1)
     effective_bw_shape = shape_or_invalid_shape(effective_bw, 1)
     resolution_shape = shape_or_invalid_shape(resolution, 1)
+    counts_shape = shape_or_invalid_shape(counts, 3)
 
     chan = 0
     corr = 0
@@ -257,6 +259,7 @@ def chan_corrs(
     chan, corr = find_chan_corr(chan, corr, chan_width_shape, 0, -1)
     chan, corr = find_chan_corr(chan, corr, effective_bw_shape, 0, -1)
     chan, corr = find_chan_corr(chan, corr, resolution_shape, 0, -1)
+    chan, corr = find_chan_corr(chan, corr, counts_shape, 1, 2)
 
     return chan, corr
 

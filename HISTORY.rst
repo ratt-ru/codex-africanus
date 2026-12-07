@@ -2,6 +2,12 @@
 History
 =======
 
+X.Y.Z (YYYY-MM-DD)
+------------------
+* Return the number of input samples averaged into each output sample
+  as ``counts`` from ``time_and_channel`` and ``bda`` averaging,
+  and accept input ``counts`` to chain averaging operations (:pr:`367`)
+
 0.4.5 (2026-10-09)
 ------------------
 * Correct the casa parallactic angle calculation (:pr:`358`)
