@@ -541,6 +541,47 @@ def test_dask_bda_ragged_spectrum_only(spectrum):
             assert_array_almost_equal(ragged_v, v)
 
 
+@pytest.mark.parametrize(
+    "chunked", ["visibilities", "flag", "weight_spectrum", "sigma_spectrum", "counts"]
+)
+def test_dask_bda_chunked_channels(chunked):
+    """(row, chan, corr) inputs chunked in channel are refused, like chan_width"""
+    da = pytest.importorskip("dask.array")
+
+    ant1, ant2 = np.triu_indices(4, 1)
+    ant1 = ant1.astype(np.int32)
+    ant2 = ant2.astype(np.int32)
+    nbl = ant1.shape[0]
+    ntime = 2
+    nchan = 8
+    ncorr = 2
+    time = np.repeat(np.linspace(1.0, 2.0, ntime), nbl)
+    nrow = time.shape[0]
+    shape = (nrow, nchan, ncorr)
+    chan_freq = np.linspace(0.856e9, 2 * 0.856e9, nchan)
+
+    inputs = {f: np.ones(shape) for f in ("weight_spectrum", "sigma_spectrum")}
+    inputs["visibilities"] = np.ones(shape, dtype=np.complex64)
+    inputs["flag"] = np.zeros(shape, dtype=np.uint8)
+    inputs["counts"] = np.ones(shape, dtype=np.uint32)
+    inputs = {
+        f: da.from_array(a, chunks=(nrow, nchan // 2 if f == chunked else nchan, ncorr))
+        for f, a in inputs.items()
+    }
+
+    with pytest.raises(ValueError, match="Chunking in channel"):
+        dask_bda(
+            da.from_array(time),
+            da.from_array(np.full(nrow, 1.0)),
+            da.from_array(np.tile(ant1, ntime)),
+            da.from_array(np.tile(ant2, ntime)),
+            uvw=da.from_array(np.ones((nrow, 3))),
+            chan_freq=da.from_array(chan_freq),
+            chan_width=da.from_array(np.full(nchan, 0.856e9 / nchan)),
+            **inputs,
+        )
+
+
 @pytest.mark.parametrize("dtype", [np.complex64])
 def test_bda_output_arrays(dtype):
     from africanus.averaging.bda_avg import vis_output_arrays

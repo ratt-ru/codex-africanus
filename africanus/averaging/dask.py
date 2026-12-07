@@ -981,6 +981,14 @@ def bda(
     if not len(chan_width.chunks[0]) == 1:
         raise ValueError("Chunking in channel is not " "currently supported.")
 
+    vis_arrays = (
+        visibilities if isinstance(visibilities, (tuple, list)) else (visibilities,)
+    )
+
+    for a in (*vis_arrays, flag, weight_spectrum, sigma_spectrum, counts):
+        if a is not None and len(a.chunks[1]) != 1:
+            raise ValueError("Chunking in channel is not currently supported.")
+
     if max_uvw_dist is None:
         max_uvw_dist = da.sqrt((uvw**2).sum(axis=1)).max()
 
