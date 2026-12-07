@@ -364,7 +364,7 @@ def tc_chan_average(
     chan_bin_size=1,
 ):
     if chan_meta is None:
-        return TcChannelAverageOutput(None, None)
+        return TcChannelAverageOutput(None, None, None, None)
 
     adjust_chunks = {"chan": lambda c: (c + chan_bin_size - 1) // chan_bin_size}
 
@@ -877,9 +877,9 @@ def bda_row_chan_average(
     elif isinstance(flag, da.Array):
         nchan = flag.shape[1]
     elif isinstance(weight_spectrum, da.Array):
-        nchan = weight_spectrum[1]
+        nchan = weight_spectrum.shape[1]
     elif isinstance(sigma_spectrum, da.Array):
-        nchan = sigma_spectrum[1]
+        nchan = sigma_spectrum.shape[1]
     elif isinstance(counts, da.Array):
         nchan = counts.shape[1]
     else:
