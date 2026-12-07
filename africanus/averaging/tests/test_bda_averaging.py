@@ -583,6 +583,47 @@ def test_dask_bda_chunked_channels(chunked):
         )
 
 
+@pytest.mark.parametrize("dim", ["row", "chan"])
+@pytest.mark.parametrize(
+    "name", ["visibilities", "flag", "weight_spectrum", "sigma_spectrum", "counts"]
+)
+def test_bda_shape_mismatch(name, dim):
+    """(row, chan, corr) inputs must have as many rows as time
+    and as many channels as chan_width"""
+    ant1, ant2 = np.triu_indices(4, 1)
+    ant1 = ant1.astype(np.int32)
+    ant2 = ant2.astype(np.int32)
+    nbl = ant1.shape[0]
+    ntime = 2
+    nchan = 8
+    ncorr = 2
+    time = np.repeat(np.linspace(1.0, 2.0, ntime), nbl)
+    nrow = time.shape[0]
+
+    dtypes = {
+        "visibilities": np.complex128,
+        "flag": np.uint8,
+        "weight_spectrum": np.float64,
+        "sigma_spectrum": np.float64,
+        "counts": np.uint32,
+    }
+    shape = (nrow - 1, nchan, ncorr) if dim == "row" else (nrow, nchan // 2, ncorr)
+    array = np.ones(shape, dtype=dtypes[name])
+    match = "Row dimension" if dim == "row" else "Channel dimension"
+
+    with pytest.raises(ValueError, match=match):
+        bda_avg(
+            time,
+            np.full(nrow, 1.0),
+            np.tile(ant1, ntime),
+            np.tile(ant2, ntime),
+            uvw=np.ones((nrow, 3)),
+            chan_freq=np.linspace(0.856e9, 2 * 0.856e9, nchan),
+            chan_width=np.full(nchan, 0.856e9 / nchan),
+            **{name: array},
+        )
+
+
 @pytest.mark.parametrize("dtype", [np.complex64])
 def test_bda_output_arrays(dtype):
     from africanus.averaging.bda_avg import vis_output_arrays

@@ -799,3 +799,37 @@ def test_dask_averager_chan_only(time, ant1, ant2, interval, frequency, chan_wid
     (chan_freq, avg_chan_width) = da.compute(avg.chan_freq, avg.chan_width)
     assert_array_almost_equal(chan_freq, np_avg.chan_freq)
     assert_array_almost_equal(avg_chan_width, np_avg.chan_width)
+
+
+def _row_chan_corr_input(name, shape):
+    dtypes = {
+        "visibilities": np.complex128,
+        "flag": np.uint8,
+        "weight_spectrum": np.float64,
+        "sigma_spectrum": np.float64,
+        "counts": np.uint32,
+    }
+    return np.ones(shape, dtype=dtypes[name])
+
+
+@pytest.mark.parametrize(
+    "name", ["visibilities", "flag", "weight_spectrum", "sigma_spectrum", "counts"]
+)
+def test_averager_row_mismatch(time, interval, ant1, ant2, name):
+    """(row, chan, corr) inputs must have as many rows as time"""
+    array = _row_chan_corr_input(name, (time.shape[0] - 1, nchan, ncorr))
+
+    with pytest.raises(ValueError, match="Row dimension"):
+        time_and_channel(time, interval, ant1, ant2, **{name: array})
+
+
+def test_row_chan_average_chan_mismatch(time, interval, ant1, ant2):
+    """(row, chan, corr) inputs must have as many channels as the channel map"""
+    from africanus.averaging.time_and_channel_avg import row_chan_average
+
+    row_meta = row_mapper(time, interval, ant1, ant2)
+    chan_meta = channel_mapper(nchan + 2)
+    vis = _row_chan_corr_input("visibilities", (time.shape[0], nchan, ncorr))
+
+    with pytest.raises(ValueError, match="Channel dimension"):
+        row_chan_average(row_meta, chan_meta, visibilities=vis)
