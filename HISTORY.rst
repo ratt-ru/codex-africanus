@@ -26,7 +26,7 @@ X.Y.Z (YYYY-MM-DD)
   on long baselines. Results change: they match a float64 evaluation of the
   previous kernel to within 1e-10 (float64) or 1e-5 (float32) of the sum over
   sources of each source's absolute contribution. Raises the
-  ``rarg-numba-patterns`` floor to 0.0.6 (:pr:`XXX`)
+  ``rarg-numba-patterns`` floor to 0.0.6 (:pr:`374`)
 
 0.4.5 (2026-10-09)
 ------------------
