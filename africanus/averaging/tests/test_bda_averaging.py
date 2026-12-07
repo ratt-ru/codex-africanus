@@ -121,7 +121,6 @@ def test_bda_avg_in_parts(bda_test_map, inv_bda_test_map, flags):
     weight = rs.normal(size=(in_row, in_corr))
     sigma = rs.normal(size=(in_row, in_corr))
     chan_width = np.repeat(0.856e9 / out_chan, out_chan)
-    chan_freq = np.linspace(0.856e9, 2 * 0.856e9, chan_width.size)
 
     # Aggregate time and interval, in_row => out_row
     # first channel in the map. We're only averaging over
@@ -256,6 +255,8 @@ def test_bda_avg_in_parts(bda_test_map, inv_bda_test_map, flags):
     assert row_chan_avg.counts.dtype == input_counts.dtype
     assert_array_equal(row_chan_avg.counts, out_counts)
 
+    # chan_width above holds a width for each output row of meta,
+    # bda takes a width for each input channel
     result = bda_avg(
         time=time,
         interval=interval,
@@ -263,8 +264,8 @@ def test_bda_avg_in_parts(bda_test_map, inv_bda_test_map, flags):
         antenna2=ant2,
         visibilities=vis,
         uvw=uvw,
-        chan_width=chan_width,
-        chan_freq=chan_freq,
+        chan_width=np.full(in_chan, 0.856e9 / in_chan),
+        chan_freq=np.linspace(0.856e9, 2 * 0.856e9, in_chan),
     )
 
     # Without flags, counts holds the number of input samples
