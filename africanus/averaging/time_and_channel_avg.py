@@ -7,7 +7,12 @@ from numba import types
 import numpy as np
 
 from africanus.averaging.time_and_channel_mapping import row_mapper, channel_mapper
-from africanus.averaging.shared import chan_corrs, merge_flags, vis_output_arrays
+from africanus.averaging.shared import (
+    chan_corrs,
+    check_row_chan_shapes,
+    merge_flags,
+    vis_output_arrays,
+)
 
 from africanus.util.docs import DocstringTemplate
 from africanus.util.numba import (
@@ -512,6 +517,16 @@ def nb_row_chan_average(
         )
 
         chan_map, out_chans = chan_meta
+
+        check_row_chan_shapes(
+            row_meta.map.shape[0],
+            chan_map.shape[0],
+            visibilities,
+            flag,
+            weight_spectrum,
+            sigma_spectrum,
+            counts,
+        )
 
         in_shape = (row_meta.map.shape[0], nchan, ncorrs)
         out_shape = (out_rows, out_chans, ncorrs)

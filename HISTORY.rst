@@ -13,6 +13,8 @@ X.Y.Z (YYYY-MM-DD)
 * Return no ``counts`` from dask ``time_and_channel`` with only channel inputs,
   give flat dask ``bda`` outputs their dtype, and refuse dask ``bda``
   (row, chan, corr) inputs chunked in channel (:pr:`370`)
+* Check (row, chan, corr) averaging inputs against the number of rows,
+  and against the number of channels in ``bda`` (:pr:`372`)
 
 0.4.5 (2026-10-09)
 ------------------

@@ -264,6 +264,37 @@ def chan_corrs(
     return chan, corr
 
 
+@njit(nogil=True, cache=True)
+def check_row_chan(nrow, nchan, shape):
+    """Check a (row, chan, corr) shape against the row and channel
+    counts of the mapping. A shape of -1's corresponds to a None array"""
+    if shape[0] != -1 and shape[0] != nrow:
+        raise ValueError(
+            "Row dimension of (row, chan, corr) input arrays "
+            "doesn't match the number of rows"
+        )
+
+    if shape[1] != -1 and shape[1] != nchan:
+        raise ValueError(
+            "Channel dimension of (row, chan, corr) input arrays "
+            "doesn't match the number of channels"
+        )
+
+
+@njit(nogil=True, cache=True)
+def check_row_chan_shapes(
+    nrow, nchan, vis, flag, weight_spectrum, sigma_spectrum, counts
+):
+    """Check that the (row, chan, corr) inputs have nrow rows
+    and nchan channels. The averaging loops index them without
+    bounds checks, so a mismatch would read past their ends"""
+    check_row_chan(nrow, nchan, shape_or_invalid_shape(vis, 3))
+    check_row_chan(nrow, nchan, shape_or_invalid_shape(flag, 3))
+    check_row_chan(nrow, nchan, shape_or_invalid_shape(weight_spectrum, 3))
+    check_row_chan(nrow, nchan, shape_or_invalid_shape(sigma_spectrum, 3))
+    check_row_chan(nrow, nchan, shape_or_invalid_shape(counts, 3))
+
+
 def flags_match(flag_row, ri, out_flag_row, ro):
     pass
 

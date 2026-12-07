@@ -6,7 +6,12 @@ import numpy as np
 from numba import types
 
 from africanus.averaging.bda_mapping import bda_mapper, RowMapOutput
-from africanus.averaging.shared import chan_corrs, merge_flags, vis_output_arrays
+from africanus.averaging.shared import (
+    chan_corrs,
+    check_row_chan_shapes,
+    merge_flags,
+    vis_output_arrays,
+)
 from africanus.util.docs import DocstringTemplate
 from africanus.util.numba import (
     njit,
@@ -483,6 +488,16 @@ def nb_row_chan_average(
             None,
             None,
             None,
+            counts,
+        )
+
+        check_row_chan_shapes(
+            meta.map.shape[0],
+            meta.map.shape[1],
+            visibilities,
+            flag,
+            weight_spectrum,
+            sigma_spectrum,
             counts,
         )
 

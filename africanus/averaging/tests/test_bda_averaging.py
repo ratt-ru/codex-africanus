@@ -121,7 +121,6 @@ def test_bda_avg_in_parts(bda_test_map, inv_bda_test_map, flags):
     weight = rs.normal(size=(in_row, in_corr))
     sigma = rs.normal(size=(in_row, in_corr))
     chan_width = np.repeat(0.856e9 / out_chan, out_chan)
-    chan_freq = np.linspace(0.856e9, 2 * 0.856e9, chan_width.size)
 
     # Aggregate time and interval, in_row => out_row
     # first channel in the map. We're only averaging over
@@ -256,6 +255,8 @@ def test_bda_avg_in_parts(bda_test_map, inv_bda_test_map, flags):
     assert row_chan_avg.counts.dtype == input_counts.dtype
     assert_array_equal(row_chan_avg.counts, out_counts)
 
+    # chan_width above holds a width for each output row of meta,
+    # bda takes a width for each input channel
     result = bda_avg(
         time=time,
         interval=interval,
@@ -263,8 +264,8 @@ def test_bda_avg_in_parts(bda_test_map, inv_bda_test_map, flags):
         antenna2=ant2,
         visibilities=vis,
         uvw=uvw,
-        chan_width=chan_width,
-        chan_freq=chan_freq,
+        chan_width=np.full(in_chan, 0.856e9 / in_chan),
+        chan_freq=np.linspace(0.856e9, 2 * 0.856e9, in_chan),
     )
 
     # Without flags, counts holds the number of input samples
@@ -579,6 +580,47 @@ def test_dask_bda_chunked_channels(chunked):
             chan_freq=da.from_array(chan_freq),
             chan_width=da.from_array(np.full(nchan, 0.856e9 / nchan)),
             **inputs,
+        )
+
+
+@pytest.mark.parametrize("dim", ["row", "chan"])
+@pytest.mark.parametrize(
+    "name", ["visibilities", "flag", "weight_spectrum", "sigma_spectrum", "counts"]
+)
+def test_bda_shape_mismatch(name, dim):
+    """(row, chan, corr) inputs must have as many rows as time
+    and as many channels as chan_width"""
+    ant1, ant2 = np.triu_indices(4, 1)
+    ant1 = ant1.astype(np.int32)
+    ant2 = ant2.astype(np.int32)
+    nbl = ant1.shape[0]
+    ntime = 2
+    nchan = 8
+    ncorr = 2
+    time = np.repeat(np.linspace(1.0, 2.0, ntime), nbl)
+    nrow = time.shape[0]
+
+    dtypes = {
+        "visibilities": np.complex128,
+        "flag": np.uint8,
+        "weight_spectrum": np.float64,
+        "sigma_spectrum": np.float64,
+        "counts": np.uint32,
+    }
+    shape = (nrow - 1, nchan, ncorr) if dim == "row" else (nrow, nchan // 2, ncorr)
+    array = np.ones(shape, dtype=dtypes[name])
+    match = "Row dimension" if dim == "row" else "Channel dimension"
+
+    with pytest.raises(ValueError, match=match):
+        bda_avg(
+            time,
+            np.full(nrow, 1.0),
+            np.tile(ant1, ntime),
+            np.tile(ant2, ntime),
+            uvw=np.ones((nrow, 3)),
+            chan_freq=np.linspace(0.856e9, 2 * 0.856e9, nchan),
+            chan_width=np.full(nchan, 0.856e9 / nchan),
+            **{name: array},
         )
 
 
