@@ -7,6 +7,9 @@ X.Y.Z (YYYY-MM-DD)
 * Return the number of input samples averaged into each output sample
   as ``counts`` from ``time_and_channel`` and ``bda`` averaging,
   and accept input ``counts`` to chain averaging operations (:pr:`367`)
+* Fix the dask ``bda`` ``ragged`` format when ``weight_spectrum`` or
+  ``sigma_spectrum`` is the only (row, chan, corr) input (:pr:`368`)
+* Fix dask ``time_and_channel`` averaging with only row inputs (:pr:`368`)
 
 0.4.5 (2026-10-09)
 ------------------
