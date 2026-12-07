@@ -21,6 +21,12 @@ X.Y.Z (YYYY-MM-DD)
   ``wsclean_predict`` kernel and add a dependency on
   ``rarg-numba-patterns``. The numba ``wsclean_predict`` is now a
   Python function and can no longer be called from jitted code (:pr:`373`)
+* Vectorise ``wsclean_predict`` along frequency. The phase is always
+  computed in float64, so float32 inputs now give more accurate visibilities
+  on long baselines. Results change: they match a float64 evaluation of the
+  previous kernel to within 1e-10 (float64) or 1e-5 (float32) of the sum over
+  sources of each source's absolute contribution. Raises the
+  ``rarg-numba-patterns`` floor to 0.0.6 (:pr:`XXX`)
 
 0.4.5 (2026-10-09)
 ------------------

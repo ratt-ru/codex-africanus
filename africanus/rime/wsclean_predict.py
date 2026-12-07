@@ -9,10 +9,13 @@ from rarg_numba_patterns import (
     KernelConfiguration,
     configuration,
     detect_host,
+    exp,
+    sincos,
+    stack_zeros,
     threads,
 )
 
-from africanus.constants import two_pi_over_c, c as lightspeed
+from africanus.constants import c as lightspeed
 from africanus.util.docs import DocstringTemplate
 from africanus.util.numba import JIT_OPTIONS, overload, njit
 from africanus.model.wsclean.spec_model import spectra
@@ -23,32 +26,41 @@ class WscleanPredictConfiguration(KernelConfiguration):
     """Compile-time configuration of the wsclean predict kernel"""
 
 
+# Vectors per block of channels
+BLOCK_VECTORS = 8
+
+TWO_PI = 2.0 * np.pi
+INV_LIGHTSPEED = 1.0 / lightspeed
+
+
 @njit(**JIT_OPTIONS)
 def _source_terms(nsrc, lm, source_type, gauss_shape):
     """
-    Computes the per-source terms that depend on neither row nor channel
-    and checks the source types.
+    Computes the per-source terms that depend on neither row nor channel,
+    in float64, and checks the source types.
     """
-    n1 = lm.dtype.type(1)
-
-    n = np.empty(nsrc, lm.dtype)
+    l = np.empty(nsrc, np.float64)  # noqa: E741
+    m = np.empty(nsrc, np.float64)
+    n = np.empty(nsrc, np.float64)
     is_gauss = np.empty(nsrc, np.bool_)
 
     # Gaussian l-projection, m-projection and ratio.
-    el = np.zeros(nsrc, gauss_shape.dtype)
-    em = np.zeros(nsrc, gauss_shape.dtype)
+    el = np.zeros(nsrc, np.float64)
+    em = np.zeros(nsrc, np.float64)
     er = np.zeros(nsrc, np.float64)
 
     for s in range(nsrc):
-        l = lm[s, 0]  # noqa
-        m = lm[s, 1]
-        n[s] = np.sqrt(n1 - l * l - m * m) - n1
+        l[s] = lm[s, 0]
+        m[s] = lm[s, 1]
+        n[s] = np.sqrt(1.0 - l[s] * l[s] - m[s] * m[s]) - 1.0
 
         if source_type[s] == "POINT":
             is_gauss[s] = False
         elif source_type[s] == "GAUSSIAN":
             is_gauss[s] = True
-            emaj, emin, angle = gauss_shape[s]
+            emaj = np.float64(gauss_shape[s, 0])
+            emin = np.float64(gauss_shape[s, 1])
+            angle = np.float64(gauss_shape[s, 2])
 
             # Convert to l-projection, m-projection, ratio
             el[s] = emaj * np.sin(angle)
@@ -57,59 +69,140 @@ def _source_terms(nsrc, lm, source_type, gauss_shape):
         else:
             raise ValueError("source_type must be POINT or GAUSSIAN")
 
-    return n, is_gauss, el, em, er
+    return l, m, n, is_gauss, el, em, er
 
 
 @njit(**JIT_OPTIONS)
-def _predict_row(
-    r, uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis
-):
-    """Accumulates the visibilities of all sources into ``vis[r]``"""
-    nsrc = n.shape[0]
-    nchan = frequency.shape[0]
-
-    u = uvw[r, 0]
-    v = uvw[r, 1]
-    w = uvw[r, 2]
-
-    for s in range(nsrc):
-        # Compute phase term
-        real_phase = two_pi_over_c * (u * lm[s, 0] + v * lm[s, 1] + w * n[s])
-
-        if is_gauss[s]:
-            # Gaussian shape term bits
-            u1 = (u * em[s] - v * el[s]) * er[s]
-            v1 = u * el[s] + v * em[s]
-
-            for f in range(nchan):
-                p = real_phase * frequency[f]
-                re = np.cos(p) * spectrum[s, f]
-                im = np.sin(p) * spectrum[s, f]
-
-                # Calculate gaussian shape component and multiply in
-                fu1 = u1 * scaled_freq[f]
-                fv1 = v1 * scaled_freq[f]
-                shape = np.exp(-(fu1 * fu1 + fv1 * fv1))
-                re *= shape
-                im *= shape
-
-                vis[r, f, 0] += re + im * 1j
-        else:
-            for f in range(nchan):
-                p = real_phase * frequency[f]
-                re = np.cos(p) * spectrum[s, f]
-                im = np.sin(p) * spectrum[s, f]
-
-                vis[r, f, 0] += re + im * 1j
-
-
-@njit(**JIT_OPTIONS)
-def _scaled_frequency(frequency):
+def _scaled_frequency_squared(frequency):
     fwhm = 2.0 * np.sqrt(2.0 * np.log(2.0))
     fwhminv = 1.0 / fwhm
     gauss_scale = fwhminv * np.sqrt(2.0) * np.pi / lightspeed
 
-    return frequency * frequency.dtype.type(gauss_scale)
+    scaled_freq = frequency * gauss_scale
+    return scaled_freq * scaled_freq
+
+
+# numba's IR checks warn when the impl of sincos or exp is inlined
+# more than once into one function (rarg-numba-patterns 0.0.6). So this holds
+# the only call site of each, a single channel loop for both source types,
+# and is itself called from a single place.
+@njit(inline="always", **JIT_OPTIONS)
+def _predict_block(
+    r, nblock, f0, u, v, w, l, m, n, is_gauss, el, em, er, frequency, scaled_freq_sq, spectrum,
+    re, im, vis
+):  # fmt: skip
+    """
+    Predicts channels ``[f0, f0 + nblock)`` of ``vis[r]`` from all sources.
+    Sums the sources in ``re[:nblock]`` and ``im[:nblock]``, which must be zero.
+    """
+    for s in range(l.shape[0]):
+        # Phase in turns per Hz
+        turns = (u * l[s] + v * m[s] + w * n[s]) * INV_LIGHTSPEED
+
+        # Gaussian shape exponent per squared scaled frequency
+        gauss = is_gauss[s]
+        u1 = (u * em[s] - v * el[s]) * er[s]
+        v1 = u * el[s] + v * em[s]
+        shape_scale = u1 * u1 + v1 * v1
+
+        for c in range(nblock):
+            f = f0 + c
+            # Reduce the phase to [-pi, pi] in turns, before sincos
+            t = turns * frequency[f]
+            sin, cos = sincos(TWO_PI * (t - np.rint(t)))
+            amplitude = spectrum[s, f]
+
+            # Loop-invariant, so LLVM unswitches the loop on it
+            if gauss:
+                amplitude *= exp(-shape_scale * scaled_freq_sq[f])
+
+            re[c] += cos * amplitude
+            im[c] += sin * amplitude
+
+    # Interleave real and imaginary parts once for all sources
+    for c in range(nblock):
+        vis[r, f0 + c, 0] = re[c] + im[c] * 1j
+
+
+def _predict_row(
+    r,
+    uvw,
+    l,
+    m,
+    n,
+    is_gauss,
+    el,
+    em,
+    er,
+    frequency,
+    scaled_freq_sq,
+    spectrum,
+    vis,
+    config,
+):
+    raise NotImplementedError
+
+
+@overload(_predict_row, jit_options=JIT_OPTIONS, prefer_literal=True)
+def nb_predict_row(
+    r,
+    uvw,
+    l,
+    m,
+    n,
+    is_gauss,
+    el,
+    em,
+    er,
+    frequency,
+    scaled_freq_sq,
+    spectrum,
+    vis,
+    config,
+):
+    host = configuration(config, WscleanPredictConfiguration).host
+
+    # Lanes of float64, deliberately: the phase, shape and sums are float64
+    # whatever the output dtype
+    ALIGN = host.simd_bytes
+    LANES = max(1, host.simd_bytes // np.dtype(np.float64).itemsize)
+    BLOCK = BLOCK_VECTORS * LANES
+
+    def impl(
+        r,
+        uvw,
+        l,
+        m,
+        n,
+        is_gauss,
+        el,
+        em,
+        er,
+        frequency,
+        scaled_freq_sq,
+        spectrum,
+        vis,
+        config,
+    ):
+        """Predicts ``vis[r]`` from all sources, a block of channels at a time"""
+        nchan = frequency.shape[0]
+
+        u = np.float64(uvw[r, 0])
+        v = np.float64(uvw[r, 1])
+        w = np.float64(uvw[r, 2])
+
+        # Full blocks, then a shorter remainder, through the single call
+        # site of _predict_block. The remainder's loop runs vectorised too.
+        for f0 in range(0, nchan, BLOCK):
+            nblock = min(BLOCK, nchan - f0)
+            re = stack_zeros(BLOCK, np.float64, ALIGN)
+            im = stack_zeros(BLOCK, np.float64, ALIGN)
+            _predict_block(
+                r, nblock, f0, u, v, w, l, m, n, is_gauss, el, em, er,
+                frequency, scaled_freq_sq, spectrum, re, im, vis
+            )  # fmt: skip
+
+    return impl
 
 
 def wsclean_predict(
@@ -167,7 +260,7 @@ def wsclean_predict_impl(
 
 
 def _predict_rows_parallel(
-    uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis
+    uvw, l, m, n, is_gauss, el, em, er, frequency, scaled_freq_sq, spectrum, vis, config
 ):
     raise NotImplementedError
 
@@ -185,31 +278,21 @@ def nb_wsclean_predict_impl(
 
         nsrc = spectrum.shape[0]
 
-        scaled_freq = _scaled_frequency(frequency)
-        n, is_gauss, el, em, er = _source_terms(nsrc, lm, source_type, gauss_shape)
+        l, m, n, is_gauss, el, em, er = _source_terms(
+            nsrc, lm, source_type, gauss_shape
+        )
+        frequency64 = frequency.astype(np.float64)
+        scaled_freq_sq = _scaled_frequency_squared(frequency64)
+        spectrum64 = spectrum.astype(np.float64)
 
-        vis = np.zeros((nrow, nchan, ncorr), dtype=dtype)
+        vis = np.empty((nrow, nchan, ncorr), dtype=dtype)
+        args = (l, m, n, is_gauss, el, em, er, frequency64, scaled_freq_sq, spectrum64)
 
         if parallel:
-            _predict_rows_parallel(
-                uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis
-            )
+            _predict_rows_parallel(uvw, *args, vis, config)
         else:
             for r in range(nrow):
-                _predict_row(
-                    r,
-                    uvw,
-                    lm,
-                    n,
-                    is_gauss,
-                    el,
-                    em,
-                    er,
-                    frequency,
-                    scaled_freq,
-                    spectrum,
-                    vis,
-                )
+                _predict_row(r, uvw, *args, vis, config)
 
         return vis
 
@@ -220,25 +303,29 @@ def nb_wsclean_predict_impl(
 # even though it is called from a serial function
 @overload(_predict_rows_parallel, jit_options={**JIT_OPTIONS, "parallel": True})
 def nb_predict_rows_parallel(
-    uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis
+    uvw, l, m, n, is_gauss, el, em, er, frequency, scaled_freq_sq, spectrum, vis, config
 ):
-    def impl(uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis):
+    def impl(
+        uvw,
+        l,
+        m,
+        n,
+        is_gauss,
+        el,
+        em,
+        er,
+        frequency,
+        scaled_freq_sq,
+        spectrum,
+        vis,
+        config,
+    ):
         # Each row only writes to vis[r], so rows can be predicted independently
         for r in prange(uvw.shape[0]):
             _predict_row(
-                r,
-                uvw,
-                lm,
-                n,
-                is_gauss,
-                el,
-                em,
-                er,
-                frequency,
-                scaled_freq,
-                spectrum,
-                vis,
-            )
+                r, uvw, l, m, n, is_gauss, el, em, er, frequency, scaled_freq_sq, spectrum, vis,
+                config
+            )  # fmt: skip
 
     return impl
 
@@ -296,6 +383,9 @@ WSCLEAN_PREDICT_DOCS = DocstringTemplate(
 
     Notes
     -----
+    * The phase, Gaussian shape and sum over sources are computed in
+      float64 whatever the input precision, so that phases stay accurate
+      on long baselines, and rounded to the output precision at the end.
     * If ``nthreads`` is greater than 1, the numba thread count of the
       calling thread is set to ``nthreads`` for the duration of the
       prediction and restored to its previous value afterwards.
