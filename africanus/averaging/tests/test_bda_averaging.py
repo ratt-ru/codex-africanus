@@ -401,6 +401,13 @@ def test_dask_bda_avg(vis_format):
         for f in ("time", "interval", "time_centroid", "exposure", "visibilities")
     }
 
+    # Flat outputs declare the dtype of their blocks
+    if vis_format == "flat":
+        assert avg["visibilities"].dtype == vis.dtype
+        assert avg["flag"].dtype == flag.dtype
+        assert avg["counts"].dtype == np.uint32
+        assert avg3.counts.dtype == input_counts.dtype
+
     import dask
 
     result = dask.persist(avg, scheduler="single-threaded")[0]
@@ -431,6 +438,7 @@ def test_dask_bda_avg(vis_format):
                 assert_array_almost_equal(rv, v2[rk])
                 assert_array_almost_equal(rv, v3[rk])
         elif vis_format == "flat":
+            assert v.dtype == result["visibilities"].dtype
             assert_array_almost_equal(v, v2)
             assert_array_almost_equal(v, v3)
         else:

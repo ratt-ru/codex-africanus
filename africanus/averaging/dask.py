@@ -723,7 +723,7 @@ def _bda_getitem_row_chan(avg, idx, dtype, format, avg_meta, nchan):
         )
 
         chunks = avg.chunks
-        meta = np.empty((0, 0), dtype=object)
+        meta = np.empty((0, 0), dtype=dtype)
     elif format == "ragged":
         dims = ("row", "chan", "corr")
         new_axes = {"chan": nchan}
@@ -920,7 +920,8 @@ def bda_row_chan_average(
 
     # counts are output if any (row, chan, corr) array is input,
     # which is the case here
-    output_counts = _bda_getitem_row_chan(avg, 4, None, format, avg_meta, nchan)
+    counts_dtype = np.uint32 if counts is None else counts.dtype
+    output_counts = _bda_getitem_row_chan(avg, 4, counts_dtype, format, avg_meta, nchan)
 
     # If we received an array of tuples of visibilities
     # convert them into a tuple of visibility arrays
