@@ -364,7 +364,7 @@ def tc_chan_average(
     chan_bin_size=1,
 ):
     if chan_meta is None:
-        return TcChannelAverageOutput(None, None)
+        return TcChannelAverageOutput(None, None, None, None)
 
     adjust_chunks = {"chan": lambda c: (c + chan_bin_size - 1) // chan_bin_size}
 

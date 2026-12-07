@@ -700,3 +700,61 @@ def test_dask_averager_input_counts(
     )
     assert counts.dtype == input_counts.dtype
     assert_array_equal(counts, expected_counts)
+
+
+def test_dask_averager_row_only(time, ant1, ant2, uvw, interval, weight, sigma):
+    """Without channel or (row, chan, corr) inputs, dask time_and_channel
+    averages the row inputs like numba and returns None for the rest (#366)"""
+    da = pytest.importorskip("dask.array")
+
+    from africanus.averaging.dask import time_and_channel as dask_avg
+
+    flag_row = np.zeros(time.shape[0], dtype=np.uint8)
+    flag_row[[0, 1]] = 1
+    time_bin_secs = 2
+
+    np_avg = time_and_channel(
+        time,
+        interval,
+        ant1,
+        ant2,
+        flag_row=flag_row,
+        uvw=uvw,
+        weight=weight,
+        sigma=sigma,
+        time_bin_secs=time_bin_secs,
+    )
+
+    def from_array(a):
+        return da.from_array(a, chunks=a.shape)
+
+    avg = dask_avg(
+        from_array(time),
+        from_array(interval),
+        from_array(ant1),
+        from_array(ant2),
+        flag_row=from_array(flag_row),
+        uvw=from_array(uvw),
+        weight=from_array(weight),
+        sigma=from_array(sigma),
+        time_bin_secs=time_bin_secs,
+    )
+
+    assert avg._fields == np_avg._fields
+    present = [f for f in avg._fields if getattr(np_avg, f) is not None]
+    assert present == [f for f in avg._fields if getattr(avg, f) is not None]
+    assert set(present) == {
+        "time",
+        "interval",
+        "flag_row",
+        "antenna1",
+        "antenna2",
+        "uvw",
+        "weight",
+        "sigma",
+    }
+
+    (computed,) = da.compute({f: getattr(avg, f) for f in present})
+
+    for f in present:
+        assert_array_almost_equal(computed[f], getattr(np_avg, f))
