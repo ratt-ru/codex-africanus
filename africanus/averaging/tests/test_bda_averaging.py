@@ -464,6 +464,75 @@ def test_dask_bda_avg(vis_format):
     assert unflagged == (flag == 0).sum()
 
 
+@pytest.mark.parametrize("spectrum", ["weight_spectrum", "sigma_spectrum"])
+def test_dask_bda_ragged_spectrum_only(spectrum):
+    """The ragged format infers nchan from weight_spectrum or sigma_spectrum
+    when it is the only (row, chan, corr) input (#365)"""
+    da = pytest.importorskip("dask.array")
+    import dask
+
+    ant1, ant2 = np.triu_indices(4, 1)
+    ant1 = ant1.astype(np.int32)
+    ant2 = ant2.astype(np.int32)
+    nbl = ant1.shape[0]
+    ntime = 6
+    nchan = 8
+    ncorr = 2
+    time = np.repeat(np.linspace(1.0, 2.0, ntime), nbl)
+    ant1 = np.tile(ant1, ntime)
+    ant2 = np.tile(ant2, ntime)
+    interval = np.full(time.shape, 1.0)
+    nrow = time.shape[0]
+    row_chunks = (nrow // 2, nrow - nrow // 2)
+
+    rs = np.random.RandomState(42)
+    uvw = rs.normal(size=(nrow, 3))
+    data = rs.uniform(size=(nrow, nchan, ncorr))
+    chan_freq = np.linspace(0.856e9, 2 * 0.856e9, nchan)
+    chan_width = np.full(nchan, 0.856e9 / nchan)
+
+    def avg(fmt):
+        return dask_bda(
+            da.from_array(time, chunks=row_chunks),
+            da.from_array(interval, chunks=row_chunks),
+            da.from_array(ant1, chunks=row_chunks),
+            da.from_array(ant2, chunks=row_chunks),
+            uvw=da.from_array(uvw, chunks=(row_chunks, 3)),
+            chan_freq=da.from_array(chan_freq, chunks=nchan),
+            chan_width=da.from_array(chan_width, chunks=nchan),
+            decorrelation=0.999,
+            format=fmt,
+            **{spectrum: da.from_array(data, chunks=(row_chunks, nchan, ncorr))},
+        )
+
+    flat = avg("flat")
+    ragged = avg("ragged")
+
+    assert ragged.visibilities is None and ragged.flag is None
+
+    for f in (spectrum, "counts"):
+        assert getattr(ragged, f).chunks[1:] == ((nchan,), (ncorr,))
+
+    flat, ragged = dask.persist(flat, ragged, scheduler="single-threaded")
+
+    # Each ragged row is a slice of the flat (row, corr) layout
+    for f in (spectrum, "counts"):
+        flat_a, ragged_a = getattr(flat, f), getattr(ragged, f)
+        flat_dsk = dict(flat_a.__dask_graph__())
+        ragged_dsk = dict(ragged_a.__dask_graph__())
+
+        for k, v in flat_dsk.items():
+            if k[0] != flat_a.name:
+                continue
+
+            rows = ragged_dsk[(ragged_a.name, k[1], 0, k[2])]
+            assert isinstance(rows, dict)
+            ragged_v = np.concatenate(
+                [rows["r%d" % (r + 1)] for r in range(len(rows))], axis=1
+            )[0]
+            assert_array_almost_equal(ragged_v, v)
+
+
 @pytest.mark.parametrize("dtype", [np.complex64])
 def test_bda_output_arrays(dtype):
     from africanus.averaging.bda_avg import vis_output_arrays

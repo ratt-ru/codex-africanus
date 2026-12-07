@@ -877,9 +877,9 @@ def bda_row_chan_average(
     elif isinstance(flag, da.Array):
         nchan = flag.shape[1]
     elif isinstance(weight_spectrum, da.Array):
-        nchan = weight_spectrum[1]
+        nchan = weight_spectrum.shape[1]
     elif isinstance(sigma_spectrum, da.Array):
-        nchan = sigma_spectrum[1]
+        nchan = sigma_spectrum.shape[1]
     elif isinstance(counts, da.Array):
         nchan = counts.shape[1]
     else:
