@@ -17,6 +17,10 @@ X.Y.Z (YYYY-MM-DD)
   and against the number of channels in ``bda`` (:pr:`372`)
 * Add an ``nthreads`` argument to ``wsclean_predict`` that parallelises
   the prediction over rows (:pr:`363`)
+* Add a ``host`` argument to ``wsclean_predict``, cache the parallel
+  ``wsclean_predict`` kernel and add a dependency on
+  ``rarg-numba-patterns``. The numba ``wsclean_predict`` is now a
+  Python function and can no longer be called from jitted code (:pr:`NNN`)
 
 0.4.5 (2026-10-09)
 ------------------
