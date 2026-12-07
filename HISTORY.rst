@@ -20,7 +20,7 @@ X.Y.Z (YYYY-MM-DD)
 * Add a ``host`` argument to ``wsclean_predict``, cache the parallel
   ``wsclean_predict`` kernel and add a dependency on
   ``rarg-numba-patterns``. The numba ``wsclean_predict`` is now a
-  Python function and can no longer be called from jitted code (:pr:`NNN`)
+  Python function and can no longer be called from jitted code (:pr:`373`)
 
 0.4.5 (2026-10-09)
 ------------------
