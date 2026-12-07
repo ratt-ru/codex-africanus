@@ -238,8 +238,9 @@ def tc_row_chan_average(
     counts=None,
 ):
     """Average (row,chan,corr)-based dask arrays"""
+    row_chan_corr_inputs = (visibilities, flag, weight_spectrum, sigma_spectrum, counts)
 
-    if chan_meta is None:
+    if chan_meta is None or all(a is None for a in row_chan_corr_inputs):
         return TcRowChanAverageOutput(None, None, None, None, None)
 
     # We don't know how many rows are in each row chunk,

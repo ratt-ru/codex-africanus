@@ -758,3 +758,44 @@ def test_dask_averager_row_only(time, ant1, ant2, uvw, interval, weight, sigma):
 
     for f in present:
         assert_array_almost_equal(computed[f], getattr(np_avg, f))
+
+
+def test_dask_averager_chan_only(time, ant1, ant2, interval, frequency, chan_width):
+    """With channel inputs but no (row, chan, corr) inputs, dask time_and_channel
+    returns no (row, chan, corr) outputs or counts, like numba"""
+    da = pytest.importorskip("dask.array")
+
+    from africanus.averaging.dask import time_and_channel as dask_avg
+
+    chan_bin_size = 2
+
+    np_avg = time_and_channel(
+        time,
+        interval,
+        ant1,
+        ant2,
+        chan_freq=frequency,
+        chan_width=chan_width,
+        chan_bin_size=chan_bin_size,
+    )
+
+    def from_array(a):
+        return da.from_array(a, chunks=a.shape)
+
+    avg = dask_avg(
+        from_array(time),
+        from_array(interval),
+        from_array(ant1),
+        from_array(ant2),
+        chan_freq=from_array(frequency),
+        chan_width=from_array(chan_width),
+        chan_bin_size=chan_bin_size,
+    )
+
+    for f in ("visibilities", "flag", "weight_spectrum", "sigma_spectrum", "counts"):
+        assert getattr(np_avg, f) is None
+        assert getattr(avg, f) is None
+
+    (chan_freq, avg_chan_width) = da.compute(avg.chan_freq, avg.chan_width)
+    assert_array_almost_equal(chan_freq, np_avg.chan_freq)
+    assert_array_almost_equal(avg_chan_width, np_avg.chan_width)
