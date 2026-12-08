@@ -82,10 +82,6 @@ def _scaled_frequency_squared(frequency):
     return scaled_freq * scaled_freq
 
 
-# numba's IR checks warn when the impl of sincos or exp is inlined
-# more than once into one function (rarg-numba-patterns 0.0.6). So this holds
-# the only call site of each, a single channel loop for both source types,
-# and is itself called from a single place.
 @njit(inline="always", **JIT_OPTIONS)
 def _predict_block(
     r, nblock, f0, u, v, w, l, m, n, is_gauss, el, em, er, frequency, scaled_freq_sq, spectrum,
@@ -94,30 +90,35 @@ def _predict_block(
     """
     Predicts channels ``[f0, f0 + nblock)`` of ``vis[r]`` from all sources.
     Sums the sources in ``re[:nblock]`` and ``im[:nblock]``, which must be zero.
+    Inlined, so that ``nblock`` is a compile-time constant for full blocks.
     """
     for s in range(l.shape[0]):
         # Phase in turns per Hz
         turns = (u * l[s] + v * m[s] + w * n[s]) * INV_LIGHTSPEED
 
-        # Gaussian shape exponent per squared scaled frequency
-        gauss = is_gauss[s]
-        u1 = (u * em[s] - v * el[s]) * er[s]
-        v1 = u * el[s] + v * em[s]
-        shape_scale = u1 * u1 + v1 * v1
+        # One branch-free channel loop per source type. The phase is
+        # reduced to [-pi, pi] in turns, before sincos.
+        if is_gauss[s]:
+            # Gaussian shape exponent per squared scaled frequency
+            u1 = (u * em[s] - v * el[s]) * er[s]
+            v1 = u * el[s] + v * em[s]
+            shape_scale = u1 * u1 + v1 * v1
 
-        for c in range(nblock):
-            f = f0 + c
-            # Reduce the phase to [-pi, pi] in turns, before sincos
-            t = turns * frequency[f]
-            sin, cos = sincos(TWO_PI * (t - np.rint(t)))
-            amplitude = spectrum[s, f]
-
-            # Loop-invariant, so LLVM unswitches the loop on it
-            if gauss:
-                amplitude *= exp(-shape_scale * scaled_freq_sq[f])
-
-            re[c] += cos * amplitude
-            im[c] += sin * amplitude
+            for c in range(nblock):
+                f = f0 + c
+                t = turns * frequency[f]
+                sin, cos = sincos(TWO_PI * (t - np.rint(t)))
+                amplitude = spectrum[s, f] * exp(-shape_scale * scaled_freq_sq[f])
+                re[c] += cos * amplitude
+                im[c] += sin * amplitude
+        else:
+            for c in range(nblock):
+                f = f0 + c
+                t = turns * frequency[f]
+                sin, cos = sincos(TWO_PI * (t - np.rint(t)))
+                amplitude = spectrum[s, f]
+                re[c] += cos * amplitude
+                im[c] += sin * amplitude
 
     # Interleave real and imaginary parts once for all sources
     for c in range(nblock):
@@ -191,14 +192,22 @@ def nb_predict_row(
         v = np.float64(uvw[r, 1])
         w = np.float64(uvw[r, 2])
 
-        # Full blocks, then a shorter remainder, through the single call
-        # site of _predict_block. The remainder's loop runs vectorised too.
-        for f0 in range(0, nchan, BLOCK):
-            nblock = min(BLOCK, nchan - f0)
+        # Full blocks have the constant trip count BLOCK, which lets LLVM
+        # optimise their loops further than a runtime one. The shorter
+        # remainder has its own call.
+        nchan_full = nchan - nchan % BLOCK
+        for f0 in range(0, nchan_full, BLOCK):
             re = stack_zeros(BLOCK, np.float64, ALIGN)
             im = stack_zeros(BLOCK, np.float64, ALIGN)
             _predict_block(
-                r, nblock, f0, u, v, w, l, m, n, is_gauss, el, em, er,
+                r, BLOCK, f0, u, v, w, l, m, n, is_gauss, el, em, er,
+                frequency, scaled_freq_sq, spectrum, re, im, vis
+            )  # fmt: skip
+        if nchan_full < nchan:
+            re = stack_zeros(BLOCK, np.float64, ALIGN)
+            im = stack_zeros(BLOCK, np.float64, ALIGN)
+            _predict_block(
+                r, nchan - nchan_full, nchan_full, u, v, w, l, m, n, is_gauss, el, em, er,
                 frequency, scaled_freq_sq, spectrum, re, im, vis
             )  # fmt: skip
 
