@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 
 import numba
-from numba import types
 import numpy as np
 from numpy.testing import assert_almost_equal, assert_array_equal
 import pytest
@@ -9,7 +8,11 @@ import pytest
 from africanus.rime import phase_delay
 from africanus.model.shape.gaussian_shape import gaussian
 from africanus.model.wsclean.spec_model import spectra
-from africanus.rime.wsclean_predict import wsclean_predict
+from africanus.rime.wsclean_predict import (
+    wsclean_predict,
+    wsclean_predict_main as wsclean_predict_entry,
+)
+from rarg_numba_patterns import HostDescription
 
 chunk_parametrization = pytest.mark.parametrize(
     "chunks",
@@ -23,6 +26,9 @@ chunk_parametrization = pytest.mark.parametrize(
         }
     ],
 )
+
+# Every kernel can be cached, so numba never warns that it cannot
+pytestmark = pytest.mark.filterwarnings("error::numba.NumbaWarning")
 
 requires_two_threads = pytest.mark.skipif(
     numba.config.NUMBA_NUM_THREADS < 2, reason="Requires two numba threads"
@@ -127,21 +133,32 @@ def test_wsclean_predict(chunks, nthreads):
     assert_array_equal(serial_vis, vis)
 
 
-def test_wsclean_predict_default_is_cacheable():
-    """
-    numba cannot cache functions that set the thread count.
-    Check that this does not apply when nthreads is defaulted.
-    """
-    wsclean_predict(*predict_args())
-
-    default_overloads = [
-        cres
-        for sig, cres in wsclean_predict.overloads.items()
-        if isinstance(sig[-1], types.Omitted)
+def entry_configurations():
+    """The configurations the numba entry has been compiled for"""
+    return [
+        (sig[-1].literal_value, cres)
+        for sig, cres in wsclean_predict_entry.overloads.items()
     ]
 
-    assert len(default_overloads) > 0
-    assert not any(cres.library.has_dynamic_globals for cres in default_overloads)
+
+@nthreads_parametrization
+def test_wsclean_predict_is_cacheable(nthreads, restore_num_threads):
+    """Both the serial and the parallel kernels can be cached"""
+    wsclean_predict(*predict_args(), nthreads=nthreads)
+
+    parallel = nthreads > 1
+    compiled = [cres for c, cres in entry_configurations() if c.parallel == parallel]
+
+    assert len(compiled) > 0
+    assert not any(cres.library.has_dynamic_globals for cres in compiled)
+
+
+def test_wsclean_predict_explicit_host():
+    host = HostDescription(simd_bytes=16, l1d=16384, l2=131072)
+    vis = wsclean_predict(*predict_args(), host=host)
+
+    assert any(c.host == host for c, _ in entry_configurations())
+    assert_array_equal(wsclean_predict(*predict_args()), vis)
 
 
 @requires_two_threads
@@ -160,7 +177,7 @@ def test_wsclean_predict_restores_num_threads(restore_num_threads):
 def test_wsclean_predict_invalid_nthreads(nthreads, restore_num_threads):
     expected_nthreads = numba.get_num_threads()
 
-    with pytest.raises(ValueError, match="number of threads"):
+    with pytest.raises(ValueError, match="at least 1|more than NUMBA_NUM_THREADS"):
         wsclean_predict(*predict_args(), nthreads=nthreads)
 
     assert numba.get_num_threads() == expected_nthreads
@@ -238,3 +255,17 @@ def test_dask_wsclean_predict(chunks, nthreads, restore_num_threads):
     expected_nthreads = numba.get_num_threads()
     assert_almost_equal(vis, da_vis.compute(scheduler=scheduler))
     assert numba.get_num_threads() == expected_nthreads
+
+
+def test_dask_wsclean_predict_explicit_host():
+    da = pytest.importorskip("dask.array")
+
+    from africanus.rime.dask_predict import wsclean_predict as dask_wsclean_predict
+
+    host = HostDescription(simd_bytes=16, l1d=8192, l2=65536)
+    args = predict_args()
+    da_args = [da.from_array(a, chunks=4) for a in args]
+    da_vis = dask_wsclean_predict(*da_args, host=host)
+
+    assert_almost_equal(wsclean_predict(*args), da_vis.compute(scheduler="sync"))
+    assert any(c.host == host for c, _ in entry_configurations())

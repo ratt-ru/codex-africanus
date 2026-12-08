@@ -1,17 +1,26 @@
 # -*- coding: utf-8 -*-
 
+from dataclasses import dataclass
+
 import numpy as np
-from numba import get_num_threads, prange, set_num_threads, types
-from numba.core.errors import TypingError
+from numba import prange
+from rarg_numba_patterns import (
+    Datum,
+    KernelConfiguration,
+    configuration,
+    detect_host,
+    threads,
+)
 
 from africanus.constants import two_pi_over_c, c as lightspeed
 from africanus.util.docs import DocstringTemplate
 from africanus.util.numba import JIT_OPTIONS, overload, njit
 from africanus.model.wsclean.spec_model import spectra
 
-# numba cannot cache a function that calls get_num_threads or set_num_threads,
-# nor any function calling it, and warns if asked to.
-NOCACHE_JIT_OPTIONS = {**JIT_OPTIONS, "cache": False}
+
+@dataclass(frozen=True)
+class WscleanPredictConfiguration(KernelConfiguration):
+    """Compile-time configuration of the wsclean predict kernel"""
 
 
 @njit(**JIT_OPTIONS)
@@ -103,78 +112,6 @@ def _scaled_frequency(frequency):
     return frequency * frequency.dtype.type(gauss_scale)
 
 
-@njit(**JIT_OPTIONS)
-def wsclean_predict_main(uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype):
-    nrow = uvw.shape[0]
-    nchan = frequency.shape[0]
-    ncorr = 1
-
-    nsrc = spectrum.shape[0]
-
-    scaled_freq = _scaled_frequency(frequency)
-    n, is_gauss, el, em, er = _source_terms(nsrc, lm, source_type, gauss_shape)
-
-    vis = np.zeros((nrow, nchan, ncorr), dtype=dtype)
-
-    for r in range(nrow):
-        _predict_row(
-            r, uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis
-        )
-
-    return vis
-
-
-@njit(parallel=True, **JIT_OPTIONS)
-def _predict_rows_parallel(
-    uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis
-):
-    # Each row only writes to vis[r], so rows can be predicted independently
-    for r in prange(uvw.shape[0]):
-        _predict_row(
-            r, uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis
-        )
-
-
-# Sets the thread count, so it cannot be cached. It is kept separate
-# from wsclean_predict_main so that the serial kernel can still be cached.
-@njit(**NOCACHE_JIT_OPTIONS)
-def wsclean_predict_parallel_main(
-    uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype, nthreads
-):
-    # The serial kernel never enters numba's threading layer. This matters
-    # as the workqueue layer aborts if it is entered by concurrent callers,
-    # such as the threads of a dask scheduler.
-    if nthreads == 1:
-        return wsclean_predict_main(
-            uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype
-        )
-
-    nrow = uvw.shape[0]
-    nchan = frequency.shape[0]
-    ncorr = 1
-
-    nsrc = spectrum.shape[0]
-
-    scaled_freq = _scaled_frequency(frequency)
-    n, is_gauss, el, em, er = _source_terms(nsrc, lm, source_type, gauss_shape)
-
-    vis = np.zeros((nrow, nchan, ncorr), dtype=dtype)
-
-    # Nothing between setting the thread count and restoring it can raise:
-    # set_num_threads validates nthreads before changing anything.
-    prev_nthreads = get_num_threads()
-    set_num_threads(nthreads)
-
-    _predict_rows_parallel(
-        uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis
-    )
-
-    set_num_threads(prev_nthreads)
-
-    return vis
-
-
-@njit(**JIT_OPTIONS)
 def wsclean_predict(
     uvw,
     lm,
@@ -186,97 +123,121 @@ def wsclean_predict(
     gauss_shape,
     frequency,
     nthreads=1,
+    host=None,
+):
+    dtype = np.result_type(
+        np.complex64, *(a.dtype for a in (uvw, lm, flux, coeffs, ref_freq, frequency))
+    )
+    spectrum = spectra(flux, coeffs, log_poly, ref_freq, frequency)
+
+    return predict_from_spectrum(
+        uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype, nthreads, host
+    )
+
+
+def predict_from_spectrum(
+    uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype, nthreads, host
+):
+    """
+    Predicts visibilities from source spectra on ``nthreads`` threads.
+    Detects the host if ``host`` is None, so call this where the kernel runs.
+    """
+    with threads(nthreads):
+        config = WscleanPredictConfiguration(
+            parallel=nthreads not in (None, 1), host=host or detect_host()
+        )
+        return wsclean_predict_main(
+            uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype, Datum(config)
+        )
+
+
+@njit(**JIT_OPTIONS)
+def wsclean_predict_main(
+    uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype, config
 ):
     return wsclean_predict_impl(
-        uvw,
-        lm,
-        source_type,
-        flux,
-        coeffs,
-        log_poly,
-        ref_freq,
-        gauss_shape,
-        frequency,
-        nthreads,
+        uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype, config
     )
 
 
 def wsclean_predict_impl(
-    uvw,
-    lm,
-    source_type,
-    flux,
-    coeffs,
-    log_poly,
-    ref_freq,
-    gauss_shape,
-    frequency,
-    nthreads,
+    uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype, config
 ):
     raise NotImplementedError
 
 
-# The implementation is compiled into wsclean_predict, which is cached
-# if the serial kernel is selected and cannot be cached otherwise.
-@overload(wsclean_predict_impl, jit_options=NOCACHE_JIT_OPTIONS, prefer_literal=True)
-def nb_wsclean_predict(
-    uvw,
-    lm,
-    source_type,
-    flux,
-    coeffs,
-    log_poly,
-    ref_freq,
-    gauss_shape,
-    frequency,
-    nthreads,
+def _predict_rows_parallel(
+    uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis
 ):
-    if not isinstance(nthreads, types.Integer):
-        raise TypingError(f"nthreads {nthreads} must be an integer")
+    raise NotImplementedError
 
-    arg_dtypes = tuple(
-        np.dtype(a.dtype.name) for a in (uvw, lm, flux, coeffs, ref_freq, frequency)
-    )
-    dtype = np.result_type(np.complex64, *arg_dtypes)
 
-    if isinstance(nthreads, types.IntegerLiteral) and nthreads.literal_value == 1:
-        # nthreads is known to be 1 during compilation, usually because it
-        # was defaulted. Only the serial kernel is used so that this
-        # specialisation of wsclean_predict can be cached.
-        def impl(
-            uvw,
-            lm,
-            source_type,
-            flux,
-            coeffs,
-            log_poly,
-            ref_freq,
-            gauss_shape,
-            frequency,
-            nthreads,
-        ):
-            spectrum = spectra(flux, coeffs, log_poly, ref_freq, frequency)
-            return wsclean_predict_main(
-                uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype
+@overload(wsclean_predict_impl, jit_options=JIT_OPTIONS, prefer_literal=True)
+def nb_wsclean_predict_impl(
+    uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype, config
+):
+    parallel = configuration(config, WscleanPredictConfiguration).parallel
+
+    def impl(uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype, config):
+        nrow = uvw.shape[0]
+        nchan = frequency.shape[0]
+        ncorr = 1
+
+        nsrc = spectrum.shape[0]
+
+        scaled_freq = _scaled_frequency(frequency)
+        n, is_gauss, el, em, er = _source_terms(nsrc, lm, source_type, gauss_shape)
+
+        vis = np.zeros((nrow, nchan, ncorr), dtype=dtype)
+
+        if parallel:
+            _predict_rows_parallel(
+                uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis
             )
+        else:
+            for r in range(nrow):
+                _predict_row(
+                    r,
+                    uvw,
+                    lm,
+                    n,
+                    is_gauss,
+                    el,
+                    em,
+                    er,
+                    frequency,
+                    scaled_freq,
+                    spectrum,
+                    vis,
+                )
 
-    else:
+        return vis
 
-        def impl(
-            uvw,
-            lm,
-            source_type,
-            flux,
-            coeffs,
-            log_poly,
-            ref_freq,
-            gauss_shape,
-            frequency,
-            nthreads,
-        ):
-            spectrum = spectra(flux, coeffs, log_poly, ref_freq, frequency)
-            return wsclean_predict_parallel_main(
-                uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype, nthreads
+    return impl
+
+
+# Not inlined, so that it is compiled in parallel mode
+# even though it is called from a serial function
+@overload(_predict_rows_parallel, jit_options={**JIT_OPTIONS, "parallel": True})
+def nb_predict_rows_parallel(
+    uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis
+):
+    def impl(uvw, lm, n, is_gauss, el, em, er, frequency, scaled_freq, spectrum, vis):
+        # Each row only writes to vis[r], so rows can be predicted independently
+        for r in prange(uvw.shape[0]):
+            _predict_row(
+                r,
+                uvw,
+                lm,
+                n,
+                is_gauss,
+                el,
+                em,
+                er,
+                frequency,
+                scaled_freq,
+                spectrum,
+                vis,
             )
 
     return impl
@@ -323,6 +284,10 @@ WSCLEAN_PREDICT_DOCS = DocstringTemplate(
         Number of numba threads over which the prediction of rows
         is parallelised. Defaults to 1, which runs a serial kernel.
         Must be between 1 and :code:`numba.config.NUMBA_NUM_THREADS`.
+    host : :class:`rarg_numba_patterns.HostDescription`, optional
+        Description of the CPU the kernel is compiled for.
+        Defaults to the CPU that runs the prediction,
+        as described by :func:`rarg_numba_patterns.detect_host`.
 
     Returns
     -------
@@ -342,10 +307,6 @@ WSCLEAN_PREDICT_DOCS = DocstringTemplate(
       <https://numba.readthedocs.io/en/stable/user/threading-layer.html>`_
       such as ``tbb`` or ``omp``, as the ``workqueue`` layer terminates the
       process on concurrent access.
-    * numba cannot cache functions that set the thread count.
-      The serial kernel is cached, but the parallel kernel is compiled
-      the first time it is called in each process, and numba may warn
-      that it cannot be cached.
 """
 )
 
