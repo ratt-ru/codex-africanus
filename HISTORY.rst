@@ -4,6 +4,9 @@ History
 
 X.Y.Z (YYYY-MM-DD)
 ------------------
+* Move the ``dev`` and ``testing`` extras into a ``dev`` dependency group
+  and the ``doc`` extra into a ``doc`` dependency group,
+  and manage development with uv (:pr:`377`)
 * Return the number of input samples averaged into each output sample
   as ``counts`` from ``time_and_channel`` and ``bda`` averaging,
   and accept input ``counts`` to chain averaging operations (:pr:`367`)
