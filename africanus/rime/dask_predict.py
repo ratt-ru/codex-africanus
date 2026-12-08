@@ -20,8 +20,7 @@ from africanus.rime.predict import (
 )
 from africanus.rime.wsclean_predict import (
     WSCLEAN_PREDICT_DOCS,
-    wsclean_predict_main as wsclean_predict_body,
-    wsclean_predict_parallel_main as wsclean_predict_parallel_body,
+    predict_from_spectrum,
 )
 from africanus.model.wsclean.spec_model import spectra as wsclean_spectra
 
@@ -599,15 +598,20 @@ def wsclean_spectrum_wrapper(flux, coeffs, log_poly, ref_freq, frequency):
 
 
 def wsclean_body_wrapper(
-    uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype_, nthreads
+    uvw, lm, source_type, gauss_shape, frequency, spectrum, dtype_, nthreads, host
 ):
-    args = (uvw[0], lm[0], source_type, gauss_shape[0], frequency, spectrum, dtype_)
-
-    if nthreads == 1:
-        # The serial kernel is cached, unlike the parallel kernel
-        vis = wsclean_predict_body(*args)
-    else:
-        vis = wsclean_predict_parallel_body(*args, nthreads)
+    # Runs on the worker, which detects its own host
+    vis = predict_from_spectrum(
+        uvw[0],
+        lm[0],
+        source_type,
+        gauss_shape[0],
+        frequency,
+        spectrum,
+        dtype_,
+        nthreads,
+        host,
+    )
 
     return vis[None, :]
 
@@ -624,6 +628,7 @@ def wsclean_predict(
     gauss_shape,
     frequency,
     nthreads=1,
+    host=None,
 ):
     spectrum_dtype = np.result_type(
         *(a.dtype for a in (flux, coeffs, log_poly, ref_freq, frequency))
@@ -667,6 +672,8 @@ def wsclean_predict(
         out_dtype,
         None,
         nthreads,
+        None,
+        host,
         None,
         adjust_chunks={"source": 1},
         new_axes={"corr": 1},
