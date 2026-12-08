@@ -4,6 +4,8 @@ History
 
 X.Y.Z (YYYY-MM-DD)
 ------------------
+* Add an AGENTS.md, and describe development with uv in the
+  contributing guide and pull request template (:pr:`378`)
 * Move the ``dev`` and ``testing`` extras into a ``dev`` dependency group
   and the ``doc`` extra into a ``doc`` dependency group,
   and manage development with uv (:pr:`377`)
