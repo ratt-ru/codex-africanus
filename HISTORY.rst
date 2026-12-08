@@ -2,7 +2,7 @@
 History
 =======
 
-X.Y.Z (YYYY-MM-DD)
+0.4.6 (2026-12-08)
 ------------------
 * Return the number of input samples averaged into each output sample
   as ``counts`` from ``time_and_channel`` and ``bda`` averaging,
