@@ -14,12 +14,15 @@ dask = ['dask[array] >=2024.0']
 ducc0 = ['ducc0 >=0.35.0']
 jax = ['jax >=0.4.55', 'jaxlib >=0.4.55']
 scipy = ['scipy >=1.14.1']
-testing = ['flaky >=3.8.1', 'pytest >=8.0.0']
 python-casacore = ['python-casacore >=3.6.1']
 complete = ['astropy', 'dask', 'ducc0', 'jax', 'jaxlib', 'python-casacore', 'scipy']
 complete-cuda = ['astropy', 'cupy', 'jinja2', 'dask', 'ducc0', 'jax', 'jaxlib', 'python-casacore', 'scipy']
+
+[dependency-groups]
 dev = [
+    "flaky>=3.8.1",
     "pre-commit>=4.3.0",
+    "pytest>=8.0.0",
     "ruff>=0.14.0",
     "tbump>=6.11.0",
 ]
@@ -27,7 +30,6 @@ doc = [
     "numpydoc>=1.9.0",
     "pydata-sphinx-theme>=0.16.1",
     "pygments>=2.19.2",
-    "ruff>=0.14.0",
     "sphinx>=8.1.3",
     "sphinx-copybutton>=0.5.2",
 ]

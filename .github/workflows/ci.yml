@@ -34,8 +34,8 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
 
     steps:
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v7.1.0
+      - name: Install uv and set up Python ${{ matrix.python-version }}
+        uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -66,10 +66,10 @@ jobs:
           echo "NUMBA_CAPTURED_ERRORS='new_style'" >> .env
 
       - name: Install base package
-        run: pip install .[testing]
+        run: uv sync
 
       - name: Test base package
-        run: py.test -s -vvv africanus
+        run: uv run pytest -s -vvv africanus
 
       - name: Fingerprint the measure data
         run: curl -sSI https://iers.astron.nl/WSRT_Measures.ztar | grep -iE 'last-modified|etag' > measures_etag.txt
@@ -101,10 +101,10 @@ jobs:
           echo "measures.directory: ~/measures" > ~/.casarc
 
       - name: Install complete package
-        run: pip install .[complete,testing]
+        run: uv sync --extra complete
 
       - name: Test complete package
-        run: py.test -s -vvv africanus
+        run: uv run pytest -s -vvv africanus
 
   deploy:
     needs: [test]
