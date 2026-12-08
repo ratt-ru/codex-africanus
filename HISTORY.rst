@@ -15,6 +15,8 @@ X.Y.Z (YYYY-MM-DD)
   (row, chan, corr) inputs chunked in channel (:pr:`370`)
 * Check (row, chan, corr) averaging inputs against the number of rows,
   and against the number of channels in ``bda`` (:pr:`372`)
+* Add an ``nthreads`` argument to ``wsclean_predict`` that parallelises
+  the prediction over rows (:pr:`363`)
 
 0.4.5 (2026-10-09)
 ------------------
