@@ -64,16 +64,17 @@ Ready to contribute? Here's how to set up `codex-africanus` for local developmen
 
     $ git clone git@github.com:your_name_here/codex-africanus.git
 
-3. Install your local copy into a virtualenv. Assuming you have virtualenvwrapper installed, this is how you set up your fork for local development::
+3. Install `uv <https://docs.astral.sh/uv/>`_, then install your local copy
+   and its development tools into a virtual environment::
 
-    $ python -m venv ./africanus
-    $ source ./africanus/bin/activate
-    $ pip install -e .
+    $ cd codex-africanus
+    $ uv sync
 
-4. Install the pre-commit hooks
+   Add ``--extra complete`` to also install the optional backends.
 
-   $ pip install pre-commit
-   $ pre-commit install
+4. Install the pre-commit hooks::
+
+    $ uv run pre-commit install
 
 5. Create a branch for local development::
 
@@ -85,8 +86,8 @@ Ready to contribute? Here's how to set up `codex-africanus` for local developmen
    pass the test cases, fixup your PEP8 compliance,
    and check for any code style issues:
 
-    $ py.test -vvv africanus
-    $ pre-commit run -a
+    $ uv run pytest -vvv africanus
+    $ uv run pre-commit run -a
 
 7. Commit your changes and push your branch to GitHub::
 
@@ -105,14 +106,18 @@ Before you submit a pull request, check that it meets these guidelines:
 2. If the pull request adds functionality, the docs should be updated. Put
    your new functionality into a function with a docstring, and add the
    feature to the list in HISTORY.rst.
-3. The pull request should work for Python 3.9 and above.
+3. The pull request should work for Python 3.10 and above.
 
 Tips
 ----
 
 To run the tests::
 
-$ py.test -vvv africanus/
+$ uv run pytest -vvv africanus/
+
+To build the docs::
+
+$ uv run --group doc make -C docs html
 
 
 Deploying
@@ -122,16 +127,10 @@ A reminder for the maintainers on how to deploy.
 
 1. Update HISTORY.rst with the intended release number Z.Y.X and commit to git.
 
-2. Bump the version number with bumpversion. This creates a new git commit,
-   as well as an annotated tag Z.Y.X for the release.
-   If your current version is Z.Y.W and the new version is Z.Y.X call::
+2. Bump the version number with tbump. This creates a new git commit
+   and a tag Z.Y.X for the release, and pushes both::
 
-       $ python -m pip install bump2version
-       $ bump2version --current-version Z.Y.W --new-version Z.Y.X patch
+       $ uv run tbump Z.Y.X
 
-3. Push the release commit and new tag up::
-
-       $ git push --follow-tags
-
-4. Travis should automatically deploy the tagged release to PyPI
+3. GitHub Actions deploys the tagged release to PyPI
    if the automated tests pass.
