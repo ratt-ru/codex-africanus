@@ -235,11 +235,13 @@ def tc_row_chan_average(
     weight_spectrum=None,
     sigma_spectrum=None,
     chan_bin_size=1,
+    counts=None,
 ):
     """Average (row,chan,corr)-based dask arrays"""
+    row_chan_corr_inputs = (visibilities, flag, weight_spectrum, sigma_spectrum, counts)
 
-    if chan_meta is None:
-        return TcRowChanAverageOutput(None, None, None, None)
+    if chan_meta is None or all(a is None for a in row_chan_corr_inputs):
+        return TcRowChanAverageOutput(None, None, None, None, None)
 
     # We don't know how many rows are in each row chunk,
     # but we can simply divide each channel chunk size by the bin size
@@ -254,6 +256,7 @@ def tc_row_chan_average(
     flag_dims = None if flag is None else _row_chan_avg_dims
     ws_dims = None if weight_spectrum is None else _row_chan_avg_dims
     ss_dims = None if sigma_spectrum is None else _row_chan_avg_dims
+    counts_dims = None if counts is None else _row_chan_avg_dims
 
     have_vis_tuple = False
     nvis_elements = 0
@@ -294,6 +297,8 @@ def tc_row_chan_average(
         ws_dims,
         sigma_spectrum,
         ss_dims,
+        counts,
+        counts_dims,
         align_arrays=False,
         adjust_chunks=adjust_chunks,
         meta=np.empty((0,) * len(_row_chan_avg_dims), dtype=object),
@@ -304,6 +309,9 @@ def tc_row_chan_average(
         None if a is None else _getitem_row_chan(avg, i, a.dtype)
         for i, a in enumerate([visibilities, flag, weight_spectrum, sigma_spectrum])
     )
+
+    counts_dtype = np.uint32 if counts is None else counts.dtype
+    output_counts = _getitem_row_chan(avg, 4, counts_dtype)
 
     # If we received an array of tuples of visibilities
     # convert them into a tuple of visibility arrays
@@ -326,7 +334,7 @@ def tc_row_chan_average(
 
         tuple_gets = (tuple(tuple_vis),) + tuple_gets[1:]
 
-    return TcRowChanAverageOutput(*tuple_gets)
+    return TcRowChanAverageOutput(*tuple_gets, output_counts)
 
 
 def _getitem_chan(avg, idx, dtype):
@@ -357,7 +365,7 @@ def tc_chan_average(
     chan_bin_size=1,
 ):
     if chan_meta is None:
-        return TcChannelAverageOutput(None, None)
+        return TcChannelAverageOutput(None, None, None, None)
 
     adjust_chunks = {"chan": lambda c: (c + chan_bin_size - 1) // chan_bin_size}
 
@@ -443,8 +451,9 @@ def time_and_channel(
     sigma_spectrum=None,
     time_bin_secs=1.0,
     chan_bin_size=1,
+    counts=None,
 ):
-    row_chan_arrays = (visibilities, flag, weight_spectrum, sigma_spectrum)
+    row_chan_arrays = (visibilities, flag, weight_spectrum, sigma_spectrum, counts)
     chan_arrays = (chan_freq, chan_width, effective_bw, resolution)
 
     # The flow of this function should match that of the numba
@@ -490,6 +499,7 @@ def time_and_channel(
         weight_spectrum=weight_spectrum,
         sigma_spectrum=sigma_spectrum,
         chan_bin_size=chan_bin_size,
+        counts=counts,
     )
 
     chan_data = tc_chan_average(
@@ -524,6 +534,7 @@ def time_and_channel(
         row_chan_data.flag,
         row_chan_data.weight_spectrum,
         row_chan_data.sigma_spectrum,
+        row_chan_data.counts,
     )
 
 
@@ -712,7 +723,7 @@ def _bda_getitem_row_chan(avg, idx, dtype, format, avg_meta, nchan):
         )
 
         chunks = avg.chunks
-        meta = np.empty((0, 0), dtype=object)
+        meta = np.empty((0, 0), dtype=dtype)
     elif format == "ragged":
         dims = ("row", "chan", "corr")
         new_axes = {"chan": nchan}
@@ -792,7 +803,7 @@ def bda_row_average(
 
 
 def _bda_row_chan_average_wrapper(
-    avg_meta, flag_row, weight, vis, flag, weight_spectrum, sigma_spectrum
+    avg_meta, flag_row, weight, vis, flag, weight_spectrum, sigma_spectrum, counts
 ):
     return np_bda_row_chan_avg(
         avg_meta,
@@ -802,6 +813,7 @@ def _bda_row_chan_average_wrapper(
         None if flag is None else flag[0],
         None if weight_spectrum is None else weight_spectrum[0],
         None if sigma_spectrum is None else sigma_spectrum[0],
+        None if counts is None else counts[0],
     )
 
 
@@ -814,10 +826,13 @@ def bda_row_chan_average(
     weight_spectrum=None,
     sigma_spectrum=None,
     format="flat",
+    counts=None,
 ):
     """Average (row,chan,corr)-based dask arrays"""
-    if all(v is None for v in (visibilities, flag, weight_spectrum, sigma_spectrum)):
-        return BDARowChanAverageOutput(None, None, None, None)
+    row_chan_corr_inputs = (visibilities, flag, weight_spectrum, sigma_spectrum, counts)
+
+    if all(v is None for v in row_chan_corr_inputs):
+        return BDARowChanAverageOutput(None, None, None, None, None)
 
     # We don't know how many rows are in each row chunk,
     adjust_chunks = {"row": lambda r: np.nan}
@@ -835,6 +850,7 @@ def bda_row_chan_average(
     flag_dims = None if flag is None else _row_chan_avg_dims
     ws_dims = None if weight_spectrum is None else _row_chan_avg_dims
     ss_dims = None if sigma_spectrum is None else _row_chan_avg_dims
+    counts_dims = None if counts is None else _row_chan_avg_dims
 
     have_vis_tuple = False
     nvis_elements = 0
@@ -862,9 +878,11 @@ def bda_row_chan_average(
     elif isinstance(flag, da.Array):
         nchan = flag.shape[1]
     elif isinstance(weight_spectrum, da.Array):
-        nchan = weight_spectrum[1]
+        nchan = weight_spectrum.shape[1]
     elif isinstance(sigma_spectrum, da.Array):
-        nchan = sigma_spectrum[1]
+        nchan = sigma_spectrum.shape[1]
+    elif isinstance(counts, da.Array):
+        nchan = counts.shape[1]
     else:
         raise ValueError("Couldn't infer nchan")
 
@@ -885,6 +903,8 @@ def bda_row_chan_average(
         ws_dims,
         sigma_spectrum,
         ss_dims,
+        counts,
+        counts_dims,
         align_arrays=False,
         adjust_chunks=adjust_chunks,
         meta=np.empty((0, 0), dtype=object),
@@ -897,6 +917,11 @@ def bda_row_chan_average(
         else _bda_getitem_row_chan(avg, i, a.dtype, format, avg_meta, nchan)
         for i, a in enumerate([visibilities, flag, weight_spectrum, sigma_spectrum])
     )
+
+    # counts are output if any (row, chan, corr) array is input,
+    # which is the case here
+    counts_dtype = np.uint32 if counts is None else counts.dtype
+    output_counts = _bda_getitem_row_chan(avg, 4, counts_dtype, format, avg_meta, nchan)
 
     # If we received an array of tuples of visibilities
     # convert them into a tuple of visibility arrays
@@ -913,7 +938,7 @@ def bda_row_chan_average(
 
         tuple_gets = (tuple(tuple_vis),) + tuple_gets[1:]
 
-    return BDARowChanAverageOutput(*tuple_gets)
+    return BDARowChanAverageOutput(*tuple_gets, output_counts)
 
 
 @requires_optional("dask.array", dask_import_error)
@@ -942,6 +967,7 @@ def bda(
     time_bin_secs=None,
     min_nchan=1,
     format="flat",
+    counts=None,
 ):
     if uvw is None:
         raise ValueError("uvw must be supplied")
@@ -954,6 +980,14 @@ def bda(
 
     if not len(chan_width.chunks[0]) == 1:
         raise ValueError("Chunking in channel is not " "currently supported.")
+
+    vis_arrays = (
+        visibilities if isinstance(visibilities, (tuple, list)) else (visibilities,)
+    )
+
+    for a in (*vis_arrays, flag, weight_spectrum, sigma_spectrum, counts):
+        if a is not None and len(a.chunks[1]) != 1:
+            raise ValueError("Chunking in channel is not currently supported.")
 
     if max_uvw_dist is None:
         max_uvw_dist = da.sqrt((uvw**2).sum(axis=1)).max()
@@ -1008,6 +1042,7 @@ def bda(
         weight_spectrum=weight_spectrum,
         sigma_spectrum=sigma_spectrum,
         format=format,
+        counts=counts,
     )
 
     # chan_data = chan_average(chan_meta,
@@ -1061,6 +1096,7 @@ def bda(
         row_chan_data.flag,
         row_chan_data.weight_spectrum,
         row_chan_data.sigma_spectrum,
+        row_chan_data.counts,
     )
 
 

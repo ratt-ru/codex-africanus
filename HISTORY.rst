@@ -4,6 +4,17 @@ History
 
 X.Y.Z (YYYY-MM-DD)
 ------------------
+* Return the number of input samples averaged into each output sample
+  as ``counts`` from ``time_and_channel`` and ``bda`` averaging,
+  and accept input ``counts`` to chain averaging operations (:pr:`367`)
+* Fix the dask ``bda`` ``ragged`` format when ``weight_spectrum`` or
+  ``sigma_spectrum`` is the only (row, chan, corr) input (:pr:`368`)
+* Fix dask ``time_and_channel`` averaging with only row inputs (:pr:`368`)
+* Return no ``counts`` from dask ``time_and_channel`` with only channel inputs,
+  give flat dask ``bda`` outputs their dtype, and refuse dask ``bda``
+  (row, chan, corr) inputs chunked in channel (:pr:`370`)
+* Check (row, chan, corr) averaging inputs against the number of rows,
+  and against the number of channels in ``bda`` (:pr:`372`)
 * Add an ``nthreads`` argument to ``wsclean_predict`` that parallelises
   the prediction over rows (:pr:`363`)
 

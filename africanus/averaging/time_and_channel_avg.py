@@ -7,7 +7,12 @@ from numba import types
 import numpy as np
 
 from africanus.averaging.time_and_channel_mapping import row_mapper, channel_mapper
-from africanus.averaging.shared import chan_corrs, merge_flags, vis_output_arrays
+from africanus.averaging.shared import (
+    chan_corrs,
+    check_row_chan_shapes,
+    merge_flags,
+    vis_output_arrays,
+)
 
 from africanus.util.docs import DocstringTemplate
 from africanus.util.numba import (
@@ -266,7 +271,13 @@ def nb_row_average(
     return impl
 
 
-_rowchan_output_fields = ["visibilities", "flag", "weight_spectrum", "sigma_spectrum"]
+_rowchan_output_fields = [
+    "visibilities",
+    "flag",
+    "weight_spectrum",
+    "sigma_spectrum",
+    "counts",
+]
 RowChanAverageOutput = namedtuple("RowChanAverageOutput", _rowchan_output_fields)
 
 
@@ -420,6 +431,7 @@ def row_chan_average(
     flag=None,
     weight_spectrum=None,
     sigma_spectrum=None,
+    counts=None,
 ):
     return row_chan_average_impl(
         row_meta,
@@ -430,6 +442,7 @@ def row_chan_average(
         flag=flag,
         weight_spectrum=weight_spectrum,
         sigma_spectrum=sigma_spectrum,
+        counts=counts,
     )
 
 
@@ -442,6 +455,7 @@ def row_chan_average_impl(
     flag=None,
     weight_spectrum=None,
     sigma_spectrum=None,
+    counts=None,
 ):
     return NotImplementedError
 
@@ -456,6 +470,7 @@ def nb_row_chan_average(
     flag=None,
     weight_spectrum=None,
     sigma_spectrum=None,
+    counts=None,
 ):
     dummy_chan_freq = None
     dummy_chan_width = None
@@ -468,6 +483,14 @@ def nb_row_chan_average(
     have_weight = not is_numba_type_none(weight)
     have_weight_spectrum = not is_numba_type_none(weight_spectrum)
     have_sigma_spectrum = not is_numba_type_none(sigma_spectrum)
+    have_input_counts = not is_numba_type_none(counts)
+    have_row_chan_corr_inputs = (
+        have_vis
+        or have_flag
+        or have_weight_spectrum
+        or have_sigma_spectrum
+        or have_input_counts
+    )
 
     def impl(
         row_meta,
@@ -478,6 +501,7 @@ def nb_row_chan_average(
         flag=None,
         weight_spectrum=None,
         sigma_spectrum=None,
+        counts=None,
     ):
         out_rows = row_meta.time.shape[0]
         nchan, ncorrs = chan_corrs(
@@ -489,9 +513,20 @@ def nb_row_chan_average(
             dummy_chan_width,
             dummy_chan_width,
             dummy_chan_width,
+            counts,
         )
 
         chan_map, out_chans = chan_meta
+
+        check_row_chan_shapes(
+            row_meta.map.shape[0],
+            chan_map.shape[0],
+            visibilities,
+            flag,
+            weight_spectrum,
+            sigma_spectrum,
+            counts,
+        )
 
         in_shape = (row_meta.map.shape[0], nchan, ncorrs)
         out_shape = (out_rows, out_chans, ncorrs)
@@ -510,6 +545,20 @@ def nb_row_chan_average(
             flags_match = None
             flag_counts = None
 
+        # The input counts keyword shares its name with the
+        # unflagged bin counts below, so refer to it by another name
+        input_counts = counts
+
+        if have_input_counts:
+            unflagged_input_counts = np.zeros(out_shape, dtype=input_counts.dtype)
+        else:
+            unflagged_input_counts = None
+
+        if have_input_counts and have_flags:
+            flagged_input_counts = np.zeros(out_shape, dtype=input_counts.dtype)
+        else:
+            flagged_input_counts = None
+
         counts = np.zeros(out_shape, dtype=np.uint32)
 
         # Determine output bin counts both unflagged and flagged
@@ -521,8 +570,16 @@ def nb_row_chan_average(
 
                     if have_flags and flagged:
                         flag_counts[ro, fo, co] += 1
+
+                        if have_input_counts:
+                            flagged_input_counts[ro, fo, co] += input_counts[ri, fi, co]
                     else:
                         counts[ro, fo, co] += 1
+
+                        if have_input_counts:
+                            unflagged_input_counts[ro, fo, co] += input_counts[
+                                ri, fi, co
+                            ]
 
         # ------
         # Flags
@@ -666,8 +723,29 @@ def nb_row_chan_average(
                             ssv = sigma_spectrum_avg[ro, fo, co]
                             sigma_spectrum_avg[ro, fo, co] = np.sqrt(ssv / sswsum**2)
 
+        # -------
+        # Counts
+        # -------
+
+        # The number of input samples averaged into each output bin, or the
+        # sum of their input counts. As for the other outputs, these are the
+        # unflagged samples, or all samples if the bin is completely flagged.
+        if not have_row_chan_corr_inputs:
+            output_counts = None
+        elif have_input_counts:
+            if have_flags:
+                output_counts = np.where(
+                    counts > 0, unflagged_input_counts, flagged_input_counts
+                )
+            else:
+                output_counts = unflagged_input_counts
+        elif have_flags:
+            output_counts = np.where(counts > 0, counts, flag_counts)
+        else:
+            output_counts = counts
+
         return RowChanAverageOutput(
-            vis_avg, flag_avg, weight_spectrum_avg, sigma_spectrum_avg
+            vis_avg, flag_avg, weight_spectrum_avg, sigma_spectrum_avg, output_counts
         )
 
     return impl
@@ -782,6 +860,7 @@ def time_and_channel(
     sigma_spectrum=None,
     time_bin_secs=1.0,
     chan_bin_size=1,
+    counts=None,
 ):
     return time_and_channel_impl(
         time,
@@ -804,6 +883,7 @@ def time_and_channel(
         sigma_spectrum=sigma_spectrum,
         time_bin_secs=time_bin_secs,
         chan_bin_size=chan_bin_size,
+        counts=counts,
     )
 
 
@@ -828,6 +908,7 @@ def time_and_channel_impl(
     sigma_spectrum=None,
     time_bin_secs=1.0,
     chan_bin_size=1,
+    counts=None,
 ):
     return NotImplementedError
 
@@ -854,6 +935,7 @@ def nb_time_and_channel(
     sigma_spectrum=None,
     time_bin_secs=1.0,
     chan_bin_size=1,
+    counts=None,
 ):
     valid_types = (types.misc.Omitted, types.scalars.Float, types.scalars.Integer)
 
@@ -886,6 +968,7 @@ def nb_time_and_channel(
         sigma_spectrum=None,
         time_bin_secs=1.0,
         chan_bin_size=1,
+        counts=None,
     ):
         nchan, ncorrs = chan_corrs(
             visibilities,
@@ -896,6 +979,7 @@ def nb_time_and_channel(
             chan_width,
             effective_bw,
             resolution,
+            counts,
         )
 
         # Merge flag_row and flag arrays
@@ -946,6 +1030,7 @@ def nb_time_and_channel(
             flag=flag,
             weight_spectrum=weight_spectrum,
             sigma_spectrum=sigma_spectrum,
+            counts=counts,
         )
 
         # Have to explicitly write it out because numba tuples
@@ -969,6 +1054,7 @@ def nb_time_and_channel(
             row_chan_data.flag,
             row_chan_data.weight_spectrum,
             row_chan_data.sigma_spectrum,
+            row_chan_data.counts,
         )
 
     return impl
@@ -1024,6 +1110,15 @@ time_bin_secs : float, optional
 chan_bin_size : int, optional
     Number of bins to average together.
     Defaults to 1.
+counts : $(array_type), optional
+    Number of samples represented by each input sample,
+    of shape :code:`(row, chan, corr)`.
+    Useful when averaging data that has already been averaged.
+    Defaults to one sample per input sample.
+    Sums are accumulated in the dtype of ``counts``, which should
+    therefore be an integer type wide enough for the totals.
+    For example, :code:`np.uint8` wraps around and
+    :code:`np.bool_` performs a logical OR.
 
 Notes
 -----
@@ -1038,6 +1133,14 @@ Returns
 namedtuple
     A namedtuple whose entries correspond to the input arrays.
     Output arrays will be ``None`` if the inputs were ``None``.
+    The additional ``counts`` entry, of shape :code:`(row, chan, corr)`,
+    holds the sum of the input ``counts`` over the input
+    samples averaged into each output sample.
+    As for the other outputs, these are the unflagged input samples,
+    or all of them if the output sample is completely flagged.
+    If ``counts`` is not supplied, it holds the number of these
+    samples as :code:`np.uint32`, and it is ``None`` if no
+    :code:`(row, chan, corr)` input is supplied.
 """
 )
 
